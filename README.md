@@ -512,6 +512,12 @@ Useful options:
 `--force` stops and removes the current Compose stack with
 `./do_stop.sh delete` and rebuilds with `docker build --no-cache`.
 
+`qfw-install.env` keeps the QFw, qfw-slurm and MQT Core refs that
+`do_configure.sh` wrote, and they win over the defaults of this repository. A
+`git pull` that moves a default does not change the file. Before it builds,
+`./do_build.sh` therefore names every ref that is not the default of the
+checkout. Rerun `./do_configure.sh` with your options to take the defaults.
+
 `./do_startup.sh` starts the Compose services, waits for `slurmdbd`, and runs
 `./register_cluster.sh`.
 
@@ -779,6 +785,13 @@ For plain [Slurm] config changes, use `./update_slurmfiles.sh ...`.
 <summary>Common fixes</summary>
 
 If `qfw-install.env` is missing:
+
+```bash
+./do_configure.sh
+```
+
+If `./do_build.sh` names a ref that you did not choose, `qfw-install.env` is
+older than the checkout. Write it again, with the options you configured with:
 
 ```bash
 ./do_configure.sh
