@@ -32,7 +32,7 @@ COMPSS_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(COMPSS_DIR))
 
 from qfw_compss import QFwClient, QFwError, QFwSession  # noqa: E402
-from qfw_compss import launch  # noqa: E402
+from qfw_compss import _server, launch  # noqa: E402
 from qfw_compss._gateway import KEY_ENV, quit_gateway  # noqa: E402
 from qfw_compss.launch import build_command  # noqa: E402
 from qfw_compss.session import SESSION_ENV  # noqa: E402
@@ -55,6 +55,7 @@ STUB = textwrap.dedent('''
 			self.provider = provider
 			self.name = f"stub-{provider}"
 			self.options = SimpleNamespace(reservation_id="r-1")
+			self.qpm = SimpleNamespace(name="stub-qpm")
 			_mark("connect")
 
 		def shutdown(self):
@@ -429,6 +430,42 @@ class GatewayTest(unittest.TestCase):
 		loaded = QFwSession.load(path)
 		self.assertEqual(loaded.gateway, self.session.gateway)
 		self.assertNotIn(self.session.gateway["key"], repr(loaded))
+
+
+class WholeCircuitsTest(unittest.TestCase):
+	"""The workaround for DEFw v2 dropping OpenQASM 2 of 64 KiB or more."""
+
+	def setUp(self):
+		self.sent = []
+		qpm = SimpleNamespace(
+			qpm_properties={"x": 1},
+			async_run=lambda info, **kw: self.sent.append((info, kw)) or "cid",
+			sync_run=lambda info, **kw: self.sent.append((info, kw)) or "done")
+		self.qpm = _server._WholeCircuits(qpm)
+
+	def test_long_qasm_goes_in_the_circuit_field(self):
+		qasm = "OPENQASM 2.0;\n" + "x q[0];\n" * 9000
+		self.assertGreaterEqual(len(qasm), _server.LONG_QASM)
+		info = {"qasm": qasm, "num_shots": 10}
+		self.assertEqual(self.qpm.async_run(info, reservation_id=7), "cid")
+		sent, kwargs = self.sent[0]
+		self.assertEqual(sent, {"num_shots": 10, "circuit": {
+			"format": "openqasm2", "data": qasm}})
+		self.assertEqual(kwargs, {"reservation_id": 7})
+		# The caller's info is left as it was.
+		self.assertEqual(info["qasm"], qasm)
+		self.qpm.sync_run(info)
+		self.assertIn("circuit", self.sent[1][0])
+
+	def test_short_qasm_and_other_formats_pass_unchanged(self):
+		short = {"qasm": "OPENQASM 2.0;", "num_shots": 1}
+		qpy = {"circuit": {"format": "qpy", "data": "AAAA"}, "qasm": "x" * 70000}
+		for info in (short, qpy, None):
+			self.qpm.async_run(info)
+			self.assertIs(self.sent[-1][0], info)
+
+	def test_other_attributes_reach_the_client(self):
+		self.assertEqual(self.qpm.qpm_properties, {"x": 1})
 
 
 class LaunchTest(unittest.TestCase):

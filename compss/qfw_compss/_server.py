@@ -28,6 +28,54 @@ import traceback
 from multiprocessing.connection import Connection
 
 
+# DEFw v2's v1 compatibility layer carries info["qasm"] in the typed request's
+# circuit field only when it is shorter than DEFW2_STR_MAX, 64 KiB; a longer
+# one is dropped, and the QPM refuses the run with "a run needs a circuit and
+# its format". The circuit field itself takes up to DEFW2_EAGER_MAX, 4 MiB,
+# and the same text sent as info["circuit"] = {"format": "openqasm2", ...}
+# reaches the QPM whole, where util.circuit_payload reads either form. A
+# 20-qubit LUCJ circuit, as in the SQD example's He2 case, is about 67 KB.
+# Remove this once DEFw's compat run_request checks the right limit.
+LONG_QASM = 64 * 1024
+
+
+class _WholeCircuits:
+	"""A QPM client that sends long OpenQASM 2 where DEFw v2 keeps it whole."""
+
+	def __init__(self, qpm):
+		self._qpm = qpm
+
+	def __getattr__(self, name):
+		return getattr(self._qpm, name)
+
+	@staticmethod
+	def _info(info):
+		qasm = info.get("qasm") if isinstance(info, dict) else None
+		if (not isinstance(qasm, str) or "circuit" in info or
+				len(qasm.encode("utf-8")) < LONG_QASM):
+			return info
+		info = dict(info)
+		del info["qasm"]
+		info["circuit"] = {"format": "openqasm2", "data": qasm}
+		return info
+
+	def async_run(self, info, *args, **kwargs):
+		return self._qpm.async_run(self._info(info), *args, **kwargs)
+
+	def sync_run(self, info, *args, **kwargs):
+		return self._qpm.sync_run(self._info(info), *args, **kwargs)
+
+
+def connect(provider, service_id):
+	"""A ``QFwBackend`` for the provider, whatever the circuit's length."""
+	from qfw_qiskit import QFwBackend
+
+	backend = QFwBackend(provider=provider, service_id=service_id)
+	# QFwBackend.run hands self.qpm to each QFwJob, which submits through it.
+	backend.qpm = _WholeCircuits(backend.qpm)
+	return backend
+
+
 class OwnBackend:
 	"""The child's one backend: made on ``connect``, shut down at the end."""
 
@@ -35,9 +83,7 @@ class OwnBackend:
 		self.backend = None
 
 	def acquire(self, provider, service_id):
-		from qfw_qiskit import QFwBackend
-
-		self.backend = QFwBackend(provider=provider, service_id=service_id)
+		self.backend = connect(provider, service_id)
 		return self.backend, False
 
 	def release(self, backend):
