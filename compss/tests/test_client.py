@@ -406,8 +406,8 @@ class GatewayTest(unittest.TestCase):
 		# A qfw-srun that drops its own options and runs the rest under
 		# defw-python, as the real one does inside the job step.
 		srun = self.tmp / "bin" / "qfw-srun"
-		srun.write_text('#!/bin/sh\nwhile [ "$1" != "--" ]; do shift; done\n'
-						'shift\nexec defw-python "$@"\n')
+		srun.write_text('#!/bin/sh\nwhile case "$1" in --*) true;; *) false;; '
+						'esac; do shift; done\nexec defw-python "$@"\n')
 		srun.chmod(srun.stat().st_mode | stat.S_IXUSR)
 		env = dict(self.session.environment)
 		with mock.patch.dict(os.environ, env), mock.patch("builtins.print"):

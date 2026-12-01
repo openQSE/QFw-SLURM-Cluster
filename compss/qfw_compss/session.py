@@ -99,8 +99,11 @@ class QFwSession:
 			out = Path(tmp) / "environment.json"
 			command = [qfw_srun]
 			if run_dir:
-				command += ["--run-dir", str(run_dir)]
-			command += ["--nodes=1", "--ntasks=1", "--",
+				command.append(f"--run-dir={run_dir}")
+			# No "--" before the script: qfw-srun passes the rest of its
+			# command line to defw-python as it is, and on DEFw v2
+			# defw-python takes a "--" for the script to run.
+			command += ["--nodes=1", "--ntasks=1",
 						str(Path(__file__).with_name("_capture_env.py")),
 						str(out)]
 			subprocess.run(command, check=True, timeout=timeout)

@@ -99,8 +99,9 @@ def _start_gateway(directory, run_dir, master, timeout=300):
 	key = secrets.token_hex(32)
 	command = [qfw_srun]
 	if run_dir:
-		command += ["--run-dir", str(run_dir)]
-	command += ["--nodes=1", "--ntasks=1", f"--nodelist={master}", "--",
+		command.append(f"--run-dir={run_dir}")
+	# No "--" before the script; see QFwSession.capture.
+	command += ["--nodes=1", "--ntasks=1", f"--nodelist={master}",
 				str(Path(__file__).with_name("_gateway.py")), str(address_file)]
 	started = time.time()
 	with log.open("wb") as out:
