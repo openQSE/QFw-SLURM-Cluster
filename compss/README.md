@@ -38,24 +38,29 @@ Apple silicon laptop:
 After about 30 seconds you should see something like this:
 
 ```text
-angle  measured  expected  node
- 0.00     0.000     0.000  c2
- 0.45     0.046     0.050  c2
- 0.90     0.179     0.188  c2
- 1.35     0.382     0.389  c2
- 1.80     0.590     0.611  c3
- 2.24     0.801     0.812  c3
- 2.69     0.946     0.950  c3
- 3.14     1.000     1.000  c3
-8 tasks finished in 15 s; the slowest took 9 s
+angle  measured  expected  node  open (s)  via
+ 0.00     0.000     0.000    c2      0.15  gateway
+ 0.45     0.052     0.050    c2      1.08  gateway warm
+ 0.90     0.176     0.188    c2      0.10  gateway
+ 1.35     0.390     0.389    c2      0.05  gateway
+ 1.80     0.598     0.611    c3      0.07  gateway
+ 2.24     0.786     0.812    c3      0.08  gateway
+ 2.69     0.953     0.950    c3      0.07  gateway
+ 3.14     1.000     1.000    c3      0.44  gateway
+8 tasks finished in 6 s; the slowest took 1 s; opening a QFw client took 0.10 s (median), 1.08 s at most
 ```
 
 Each row is one task. It rotated a qubit by that angle, sent the circuit to a
 quantum simulator through QFw, and measured how often the qubit read 1. The
 `measured` column should be close to `expected`, the value from theory. The tasks
-ran at the same time on two nodes, `c2` and `c3`. They finish in about 15 seconds
-rather than the 60 they take one at a time, because most of each task is opening its
-connection to QFw, and that part can happen side by side.
+ran at the same time on two nodes, `c2` and `c3`. `open` is how long the task took
+to open its QFw client, and `via` says how: through the job's QFw gateway, with
+`warm` when the gateway lent it a backend that an earlier task had already
+connected to the simulator (see [the job's QFw gateway](#the-jobs-qfw-gateway)).
+
+`./compss/run-local.sh` takes no task count, but the batch script does:
+`HELLO_TASKS=32` runs 32 tasks, so most of them find a connected backend, and
+`HELLO_NO_GATEWAY=1` gives each task its own `defw-python` instead, to compare.
 
 ## What just happened
 
@@ -117,10 +122,11 @@ sbatch /workspace/qfw-container-base/my-app/my-app.sbatch
 ### Three things to remember
 
 1. **Open one `QFwClient` per task, not one per call.** Through the job's QFw
-   gateway (below), opening a client is a round trip once the gateway has a
-   backend free for it; without the gateway it starts a `defw-python` of its
-   own, which took about 7.5 seconds on DEFw v1. Either way, an optimisation
-   loop can make hundreds of calls through the same client.
+   gateway (below), opening a client takes about 0.05 seconds when the gateway
+   has a connected backend free for it, and up to about a second when it has to
+   connect a new one. Without the gateway each client starts a `defw-python` of
+   its own: about a second on DEFw v2, and 7.5 seconds on DEFw v1. Either way,
+   an optimisation loop can make hundreds of calls through the same client.
 2. **Import PySCF, OpenFermion and anything else that loads `h5py` inside your
    tasks, not at the top of the file.** The top of the file also runs in the
    main program, and with `h5py` loaded there, a failed task leaves the whole job
@@ -163,6 +169,7 @@ shutdown bug below, its trace is lost.
 | --- | --- | --- |
 | [`hello`](hello/hello.py) | The basics: eight small quantum tasks in parallel | About 30 s |
 | [`chemistry`](chemistry/README.md) | A real application: the energy of a helium cluster, using 20 tasks | 10 to 13 min |
+| [`sqd`](sqd/README.md) | Closed-loop SQD, `streamflow/sqd`'s workflow as a COMPSs task graph, on H2, H4 or He2 | 1 to 2 min, after a one-time setup |
 
 ## If something goes wrong
 
@@ -172,6 +179,7 @@ shutdown bug below, its trace is lost.
 | The results printed, but the job stays `RUNNING` | A COMPSs 3.4 bug when it shuts down, seen in about 1 run in 20. The log shows a `NullPointerException` in `shutdownNotification`. Your results are fine. Cancel the job with `docker exec slurmctld scancel <job>`. `run-local.sh` clears anything left behind before its next run |
 | Everything stops or takes far too long | If your computer goes to sleep, Docker freezes too, and jobs can pass their time limit. Keep it awake during a run |
 | `The image has no COMPSs` | The configured image was built without it. Build it with `--with-compss` (step 1). If you have only just built it, a running cluster moves to it when you run `setup-local.sh` again, unless jobs are running |
+| `qfw-compss-launch: no QFw gateway, so each QFw client starts its own defw-python` | The job still runs, with a `defw-python` per client. Why the gateway did not start is in `qfw/gateway.log` in the job's directory under `~/.qfw-compss/` |
 | Every task fails with `no QPM circuit results were received` | The simulator is stuck. Restart it with `docker exec slurmctld qfw-site-services stop --target nwqsim`, then `start --target nwqsim`, and run the job again |
 
 ## What has been tested
@@ -180,6 +188,10 @@ These examples have run on the site NWQ-Sim simulator, on a slim arm64 image on 
 Apple silicon laptop with Docker limited to 4 CPUs and 6 GB of memory, and on a full
 arm64 image built with `Dockerfile.compss`. Tracing has only run on the slim image.
 amd64 and the other quantum devices have not been tested.
+
+The QFw gateway, and the `sqd` example, have run on the slim image built from QFw
+f1a7321, which runs on DEFw v2: `hello`, `chemistry` and the three `sqd` cases, with
+the gateway and without it. The earlier runs above were on QFw e99295b, on DEFw v1.
 
 <details>
 <summary>How it works inside</summary>
