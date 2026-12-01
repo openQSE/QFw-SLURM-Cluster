@@ -116,9 +116,11 @@ sbatch /workspace/qfw-container-base/my-app/my-app.sbatch
 
 ### Three things to remember
 
-1. **Open one `QFwClient` per task, not one per call.** Opening it takes about 7.5
-   seconds, and after that calls are quick. An optimisation loop can make hundreds
-   of calls through the same client.
+1. **Open one `QFwClient` per task, not one per call.** Through the job's QFw
+   gateway (below), opening a client is a round trip once the gateway has a
+   backend free for it; without the gateway it starts a `defw-python` of its
+   own, which took about 7.5 seconds on DEFw v1. Either way, an optimisation
+   loop can make hundreds of calls through the same client.
 2. **Import PySCF, OpenFermion and anything else that loads `h5py` inside your
    tasks, not at the top of the file.** The top of the file also runs in the
    main program, and with `h5py` loaded there, a failed task leaves the whole job
@@ -187,22 +189,24 @@ amd64 and the other quantum devices have not been tested.
 | Path | Role |
 | --- | --- |
 | `qfw_compss/client.py` | `QFwClient`, with Qiskit `BaseEstimatorV2` and `BaseSamplerV2` front ends. Works from any Python process. |
-| `qfw_compss/_server.py` | The child process. Runs `QFwBackend`, `QFwEstimatorV2` and `QFwSamplerV2`. |
+| `qfw_compss/_server.py` | The conversation with one client: `QFwBackend`, `QFwEstimatorV2` and `QFwSamplerV2`. Also the child process, when there is no gateway. |
+| `qfw_compss/_gateway.py` | The job's QFw gateway: one `defw-python` that serves every client, with a pool of connected backends. |
 | `qfw_compss/session.py` | `QFwSession`: the environment `qfw-srun` gives an application, captured once per job. |
 | `qfw_compss/launch.py` | `qfw-compss-launch`: captures the session and runs `launch_compss` inside the allocation. |
 | `qfw-cluster.cfg` | COMPSs' configuration for these containers: Slurm, 4 CPUs, 6 GB, workers started by `srun`. |
 | `tests/` | Tests that need Qiskit, but neither QFw nor COMPSs. |
 | `diagrams/` | The diagrams on this page. `make_diagrams.py` redraws them. |
 
-### Why each client has a child process
+### Why QFw runs outside the task's process
 
 ![One quantum task, from the COMPSs master through the defw-python child to the QPM and back](diagrams/quantum-task.png)
 
 QFw's client needs the DEFw runtime, which `defw-python` provides: Python embedded
 in a native process with its own RPC listener threads. A COMPSs worker forks its
 executors from an ordinary interpreter, and a forked child loses those threads. So
-each `QFwClient` starts one `defw-python` child, with its own DEFw identity, and
-talks to it over a pair of pipes. A failed primitive call raises `QFwError` and
+QFw runs in a `defw-python` process of its own: the job's gateway (below), or,
+without one, a child per `QFwClient`, with its own DEFw identity, that the client
+talks to over a pair of pipes. A failed primitive call raises `QFwError` and
 leaves the client usable. `call_timeout` bounds each call; by default a call waits
 as long as QFw does.
 
@@ -211,6 +215,31 @@ A task does not run under `qfw-srun`, because a COMPSs worker starts it. So
 starts, and saves the environment that script sees. Tasks find the file through
 `$QFW_COMPSS_SESSION`. The launcher deletes it when the application ends, because
 the environment can hold tokens.
+
+### The job's QFw gateway
+
+A child per client pays, for every task, a DEFw start-up, a QPM lookup through
+the directory, a connection to the QPM and a completion-event registration. So
+`qfw-compss-launch` starts one gateway per job instead, under `qfw-srun` on the
+master node, after it captures the session and before COMPSs starts. It is a
+`defw-python` process that listens on a TCP port of its own and keeps a pool of
+connected `QFwBackend`s. A `QFwClient` connects to it with
+`multiprocessing.connection`, authenticated with a random key that only the
+session file (mode 0600) holds, and has the same conversation it would have with
+a child. Each client gets a backend of its own for as long as it is open, so tasks
+still run side by side; when it closes, the backend goes back to the pool still
+connected, and the next client for that provider skips the lookup.
+`info["via"]` and `info["warm"]` on a client say what happened.
+
+The gateway's log is `qfw/gateway.log` in the job's directory under
+`~/.qfw-compss/`. If the gateway does not start, the launcher says so and the job
+goes on with a child per client; a client that cannot reach the gateway starts
+a child too. `qfw-compss-launch --no-gateway` turns the gateway off, and
+`QFwClient(gateway=True)` or `gateway=False` asks for one way or the other.
+
+The key is checked before the gateway unpickles anything, but anyone with the
+session file can run circuits under the job's reservation, as they could with
+the environment it already holds.
 
 ### Why not `enqueue_compss`
 

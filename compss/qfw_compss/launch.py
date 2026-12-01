@@ -12,23 +12,34 @@ writes::
 	qfw-compss-launch my_app.py
 	qfw-teardown
 
-It first captures the job's :class:`~qfw_compss.session.QFwSession` and saves
-it where ``$QFW_COMPSS_SESSION`` points. The COMPSs master then runs here, on
-the batch host. The remaining allocated nodes become COMPSs workers, started
-by ``launch_compss`` through ``srun``, so they inherit that variable along
-with the rest of the job environment.
+It first captures the job's :class:`~qfw_compss.session.QFwSession`, then
+starts the job's QFw gateway (``_gateway``) under ``qfw-srun`` on this node,
+and saves the session, with the gateway's address and key, where
+``$QFW_COMPSS_SESSION`` points. The COMPSs master then runs here, on the batch
+host. The remaining allocated nodes become COMPSs workers, started by
+``launch_compss`` through ``srun``, so they inherit that variable along with
+the rest of the job environment. When COMPSs ends, the gateway is stopped.
+
+With ``--no-gateway``, or when the gateway does not start, every
+:class:`~qfw_compss.client.QFwClient` starts a ``defw-python`` child of its
+own instead.
 """
 
 import argparse
+import json
 import os
 import random
+import secrets
 import shlex
+import shutil
 import socket
 import subprocess
 import sys
 import time
+from multiprocessing.connection import AuthenticationError
 from pathlib import Path
 
+from ._gateway import KEY_ENV, quit_gateway
 from .session import SESSION_ENV, QFwSession
 
 
@@ -74,6 +85,62 @@ def _merge_trace(trace_dir):
 	else:
 		print(f"qfw-compss-launch: could not merge the trace in {trace_dir}:\n"
 			  f"{merged.stdout}", flush=True)
+
+
+def _start_gateway(directory, run_dir, master, timeout=300):
+	"""Start the job's QFw gateway; return its process and session entry."""
+	qfw_srun = shutil.which("qfw-srun")
+	if qfw_srun is None:
+		raise RuntimeError("qfw-srun is not on PATH")
+	directory.mkdir(parents=True, exist_ok=True)
+	address_file = directory / "gateway.json"
+	address_file.unlink(missing_ok=True)
+	log = directory / "gateway.log"
+	key = secrets.token_hex(32)
+	command = [qfw_srun]
+	if run_dir:
+		command += ["--run-dir", str(run_dir)]
+	command += ["--nodes=1", "--ntasks=1", f"--nodelist={master}", "--",
+				str(Path(__file__).with_name("_gateway.py")), str(address_file)]
+	started = time.time()
+	with log.open("wb") as out:
+		proc = subprocess.Popen(
+			command, env=dict(os.environ, **{KEY_ENV: key}),
+			stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT)
+	while not address_file.exists():
+		if proc.poll() is not None:
+			raise RuntimeError(
+				f"the gateway exited with status {proc.returncode}; see {log}")
+		if time.time() - started > timeout:
+			_end(proc)
+			raise RuntimeError(f"the gateway did not start in {timeout}s; "
+							   f"see {log}")
+		time.sleep(0.2)
+	address = json.loads(address_file.read_text())["address"]
+	print(f"qfw-compss-launch: QFw gateway on {address[0]}:{address[1]} "
+		  f"after {time.time() - started:.1f}s", flush=True)
+	return proc, {"address": address, "key": key, "log": str(log)}
+
+
+def _stop_gateway(proc, gateway, timeout=120):
+	try:
+		quit_gateway(gateway["address"], bytes.fromhex(gateway["key"]))
+	except (OSError, EOFError, AuthenticationError) as error:
+		print(f"qfw-compss-launch: could not ask the gateway to stop: {error}",
+			  flush=True)
+	try:
+		proc.wait(timeout=timeout)
+	except subprocess.TimeoutExpired:
+		_end(proc)
+
+
+def _end(proc):
+	proc.terminate()
+	try:
+		proc.wait(timeout=30)
+	except subprocess.TimeoutExpired:
+		proc.kill()
+		proc.wait()
 
 
 def build_command(args, hosts, master):
@@ -157,6 +224,10 @@ def main(argv=None):
 		help="Record a Paraver trace; needs an image built with "
 			 "--with-compss-tracing")
 	parser.add_argument(
+		"--no-gateway", dest="gateway", action="store_false",
+		help="Do not start the job's QFw gateway; each QFwClient starts a "
+			 "defw-python child of its own")
+	parser.add_argument(
 		"--dry-run", action="store_true",
 		help="Print the launch_compss command without running it")
 	parser.add_argument("application")
@@ -196,6 +267,14 @@ def main(argv=None):
 	base.mkdir(parents=True, exist_ok=True)
 	session_file = base / "qfw-session.json"
 	session = QFwSession.capture(base / "qfw", run_dir=args.qfw_run_dir)
+	gateway = None
+	if args.gateway:
+		try:
+			gateway, session.gateway = _start_gateway(
+				base / "qfw", args.qfw_run_dir, master)
+		except RuntimeError as error:
+			print(f"qfw-compss-launch: no QFw gateway, so each QFw client "
+				  f"starts its own defw-python: {error}", flush=True)
 	session.save(session_file)
 	print(f"qfw-compss-launch: {session!r}", flush=True)
 	env = dict(os.environ, **{SESSION_ENV: str(session_file)})
@@ -204,6 +283,8 @@ def main(argv=None):
 	finally:
 		# It holds the job's environment, which can include tokens.
 		session_file.unlink(missing_ok=True)
+		if gateway is not None:
+			_stop_gateway(gateway, session.gateway)
 	trace_dir = Path(args.log_dir) / ".COMPSs" / job_id / "trace"
 	if args.tracing and trace_dir.is_dir():
 		_merge_trace(trace_dir)
