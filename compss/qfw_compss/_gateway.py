@@ -6,7 +6,7 @@ directory, a connection to the QPM and a completion-event registration. That
 costs seconds per task. ``qfw-compss-launch`` instead starts this gateway
 once, under ``qfw-srun`` on the master node, before COMPSs::
 
-	qfw-srun --nodes=1 --ntasks=1 --nodelist=<master> -- _gateway.py FILE
+	qfw-srun --nodes=1 --ntasks=1 --nodelist=<master> _gateway.py FILE
 
 It listens on a TCP port of its own and writes ``{"address": [host, port]}``
 to FILE. A client connects with ``multiprocessing.connection.Client`` and the
@@ -41,9 +41,9 @@ from pathlib import Path
 if __package__ in (None, ""):
 	# qfw-srun runs this file by its path.
 	sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-	from qfw_compss._server import serve
+	from qfw_compss._server import connect, serve
 else:
-	from ._server import serve
+	from ._server import connect, serve
 
 
 KEY_ENV = "QFW_COMPSS_GATEWAY_KEY"
@@ -74,10 +74,8 @@ class BackendPool:
 			idle = self._idle.get(key)
 			if idle:
 				return idle.pop(), True
-		from qfw_qiskit import QFwBackend
-
 		started = time.time()
-		backend = QFwBackend(provider=provider, service_id=service_id)
+		backend = connect(provider, service_id)
 		with self._lock:
 			self._keys[id(backend)] = key
 			self._all.append(backend)
