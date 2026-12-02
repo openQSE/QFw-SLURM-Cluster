@@ -4,6 +4,11 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ENV_FILE="${SCRIPT_DIR}/qfw-install.env"
+# The refs this checkout builds when qfw-install.env names none. They are the
+# DEFAULT_* refs of do_configure.sh and move with them.
+DEFAULT_QFW_REF="7d3ef6c01376fd086b84062fde9da8a1522338e7"
+DEFAULT_QFW_SLURM_REF="main"
+DEFAULT_MQT_CORE_REF="d76be496512c8707f165e18f152bd5f11b8a5665"
 
 usage() {
     cat <<EOF
@@ -50,6 +55,45 @@ while [ "$#" -gt 0 ]; do
     esac
 done
 
+# qfw-install.env keeps the refs do_configure.sh wrote, and a ref there wins
+# over this checkout's default. A git pull that moves a default leaves the file
+# as it was, so the next build would use the old ref without a word. Name every
+# ref that is not the default before the image is built from it. A ref chosen
+# on purpose reads as confirmed. One left behind is seen in time.
+report_ref_choices() {
+    local name default_name origin
+    local chosen=""
+    local from_file=false
+    local env_file_name
+
+    env_file_name="$(basename "${ENV_FILE}")"
+    for name in QFW_REF QFW_SLURM_REF MQT_CORE_REF; do
+        default_name="DEFAULT_${name}"
+        if [ "${!name}" = "${!default_name}" ]; then
+            continue
+        fi
+        if grep -q "^${name}=" "${ENV_FILE}"; then
+            origin="${env_file_name}"
+            from_file=true
+        else
+            origin="the environment"
+        fi
+        chosen+="  ${name}=${!name} from ${origin} (default: ${!default_name})"$'\n'
+    done
+    if [ -z "${chosen}" ]; then
+        return
+    fi
+    printf 'NOTE: this build does not use the default of this checkout for:\n%s' \
+        "${chosen}" >&2
+    if ${from_file}; then
+        cat >&2 <<EOF
+do_configure.sh wrote ${env_file_name}, and a later git pull does not
+change it. If a ref above is not the one chosen for this build, rerun
+./do_configure.sh with your options.
+EOF
+    fi
+}
+
 if [ ! -f "${ENV_FILE}" ]; then
     if ${DRY_RUN}; then
         echo "Would run:"
@@ -76,11 +120,12 @@ if ${DRY_RUN}; then
         set +a
         QFW_BUILD_JOBS="${QFW_BUILD_JOBS:-4}"
         QFW_REPOSITORY="${QFW_REPOSITORY:-https://github.com/openQSE/QFw.git}"
-        QFW_REF="${QFW_REF:-7d3ef6c01376fd086b84062fde9da8a1522338e7}"
+        QFW_REF="${QFW_REF:-${DEFAULT_QFW_REF}}"
         QFW_SLURM_REPOSITORY="${QFW_SLURM_REPOSITORY:-https://github.com/openQSE/qfw-slurm.git}"
-        QFW_SLURM_REF="${QFW_SLURM_REF:-main}"
+        QFW_SLURM_REF="${QFW_SLURM_REF:-${DEFAULT_QFW_SLURM_REF}}"
         MQT_CORE_REPOSITORY="${MQT_CORE_REPOSITORY:-https://github.com/munich-quantum-toolkit/core.git}"
-        MQT_CORE_REF="${MQT_CORE_REF:-d76be496512c8707f165e18f152bd5f11b8a5665}"
+        MQT_CORE_REF="${MQT_CORE_REF:-${DEFAULT_MQT_CORE_REF}}"
+        report_ref_choices
         echo "Would run:"
         if ${NO_CACHE}; then
             echo "  docker build \\"
@@ -119,11 +164,11 @@ set +a
 
 QFW_BUILD_JOBS="${QFW_BUILD_JOBS:-4}"
 QFW_REPOSITORY="${QFW_REPOSITORY:-https://github.com/openQSE/QFw.git}"
-QFW_REF="${QFW_REF:-7d3ef6c01376fd086b84062fde9da8a1522338e7}"
+QFW_REF="${QFW_REF:-${DEFAULT_QFW_REF}}"
 QFW_SLURM_REPOSITORY="${QFW_SLURM_REPOSITORY:-https://github.com/openQSE/qfw-slurm.git}"
-QFW_SLURM_REF="${QFW_SLURM_REF:-main}"
+QFW_SLURM_REF="${QFW_SLURM_REF:-${DEFAULT_QFW_SLURM_REF}}"
 MQT_CORE_REPOSITORY="${MQT_CORE_REPOSITORY:-https://github.com/munich-quantum-toolkit/core.git}"
-MQT_CORE_REF="${MQT_CORE_REF:-d76be496512c8707f165e18f152bd5f11b8a5665}"
+MQT_CORE_REF="${MQT_CORE_REF:-${DEFAULT_MQT_CORE_REF}}"
 QFW_WITH_QRMI_NATIVE="${QFW_WITH_QRMI_NATIVE:-1}"
 QFW_WITH_TNQVM="${QFW_WITH_TNQVM:-1}"
 QFW_WITH_MQT_CC="${QFW_WITH_MQT_CC:-1}"
@@ -161,6 +206,8 @@ resolve_remote_ref() {
     fi
     printf '%s\n' "${revision}"
 }
+
+report_ref_choices
 
 QFW_SOURCE_REVISION="$(resolve_remote_ref "${QFW_REPOSITORY}" "${QFW_REF}")"
 QFW_SLURM_SOURCE_REVISION="$(
