@@ -73,10 +73,6 @@ MQT Core sources installed into the image come from the refs passed to
 `do_configure.sh`. Release builds should pass matching QFw and qfw-slurm
 release tags explicitly.
 
-QFw runs on DEFw v2 only, and so does this cluster. A QFw ref that still
-chooses between DEFw v1 and v2, or has no v2, stops the image build with a
-message.
-
 If `--prefix` is omitted, `do_configure.sh` creates and uses:
 
 ```text
@@ -247,8 +243,7 @@ processes: [Deploy the telemetry stack on bare metal](docs/recipes/deploy-teleme
 <summary>Use the official image installation</summary>
 
 Every cluster image contains QFw, DEFw, the QFw Python environment, NWQ-Sim,
-TNQVM, libfabric, the Mochi RPC stack that DEFw v2 runs on, and their
-environment modulefiles. QFw runs on DEFw v2. Enter `slurmctld`,
+TNQVM, libfabric, and their environment modulefiles. Enter `slurmctld`,
 activate QFw, and run a test without any separate build step:
 
 ```bash
@@ -279,14 +274,7 @@ module unload nwqsim libfabric
 module load libfabric tnqvm
 command -v circuit_runner.tnqvm
 module unload tnqvm libfabric
-
-module load libfabric mochi
-margo-info
-module unload mochi libfabric
 ```
-
-`margo-info` lists the Mercury transports that initialize in the container.
-Expect `ofi+tcp` and `na+sm` to work there.
 
 </details>
 
@@ -361,7 +349,7 @@ explicit operation described by QFw's `tools/dependencies/README.md`.
 The environment has three important layers:
 
 - Host workspace: scripts and optional mounted QFw development artifacts.
-- Docker image: [Slurm], [OpenMPI], [libfabric], [Mochi], modules, and image-contained [QFw].
+- Docker image: [Slurm], [OpenMPI], [libfabric], modules, and image-contained [QFw].
 - Compose cluster: [Slurm] services and compute nodes using the image and mount.
 
 ```mermaid
@@ -372,7 +360,7 @@ flowchart TB
         slurm["Slurm runtime"]
         mpi["libfabric + OpenMPI/PRRTE"]
         image_qfw["/opt/openqse/qfw\nQFw + DEFw"]
-        modules["libfabric, Mochi, NWQ-Sim, TNQVM\nenvironment modules"]
+        modules["libfabric, NWQ-Sim, TNQVM\nenvironment modules"]
     end
 
     subgraph cluster["Docker Compose cluster"]
@@ -444,11 +432,7 @@ The image builds and installs:
 - [libfabric]
 - [OpenMPI] with the bundled [PRRTE] checkout
 - OSU Micro-Benchmarks
-- [Mochi] RPC stack for DEFw v2 under `/opt/qfw/mochi`: Argobots,
-  Mercury with its `hg_rate`, `hg_bw_read` and `hg_bw_write` benchmarks, and
-  Margo, loaded with `module load libfabric mochi`
-- [QFw] and [DEFw] under `/opt/openqse/qfw`. QFw runs on DEFw v2, through
-  `defw2-python`, `defw2-dirsvc` and the `defw2` Python package
+- [QFw] and [DEFw] under `/opt/openqse/qfw`
 - [QFw] Python venv under `/opt/openqse/qfw-venv`
 - [NWQ-Sim] under `/opt/openqse/nwqsim`
 - [TNQVM], XACC, and ExaTN under `/opt/openqse/tnqvm`
@@ -473,9 +457,9 @@ The image-level runtime environment includes:
 /opt/qfw/qrmi/lib
 ```
 
-QFw activation adds the official QFw paths. Simulator, libfabric and Mochi paths
-are added only to managed services by the service definition's environment
-module contract, or interactively with `module load`.
+QFw activation adds the official QFw paths. Simulator and libfabric paths are
+added only to managed services by the service definition's environment module
+contract, or interactively with `module load`.
 
 `qfw-activate` is still explicit. The image entrypoint does not globally source
 it because activation rewires the Python environment.
@@ -511,12 +495,6 @@ Useful options:
 
 `--force` stops and removes the current Compose stack with
 `./do_stop.sh delete` and rebuilds with `docker build --no-cache`.
-
-`qfw-install.env` keeps the QFw, qfw-slurm and MQT Core refs that
-`do_configure.sh` wrote, and they win over the defaults of this repository. A
-`git pull` that moves a default does not change the file. Before it builds,
-`./do_build.sh` therefore names every ref that is not the default of the
-checkout. Rerun `./do_configure.sh` with your options to take the defaults.
 
 `./do_startup.sh` starts the Compose services, waits for `slurmdbd`, and runs
 `./register_cluster.sh`.
@@ -790,13 +768,6 @@ If `qfw-install.env` is missing:
 ./do_configure.sh
 ```
 
-If `./do_build.sh` names a ref that you did not choose, `qfw-install.env` is
-older than the checkout. Write it again, with the options you configured with:
-
-```bash
-./do_configure.sh
-```
-
 If Compose still uses an old mount path:
 
 ```bash
@@ -915,7 +886,6 @@ failure to a relabel that happened days earlier.
 
 [DEFw]: https://github.com/openQSE/DEFw
 [libfabric]: https://github.com/ofiwg/libfabric
-[Mochi]: https://mochi.readthedocs.io/
 [NWQ-Sim]: https://github.com/pnnl/NWQ-Sim
 [OpenMPI]: https://github.com/open-mpi/ompi
 [PRRTE]: https://github.com/openpmix/prrte
