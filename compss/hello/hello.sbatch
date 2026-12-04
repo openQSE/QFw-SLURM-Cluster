@@ -10,11 +10,11 @@
 #SBATCH --ntasks-per-node=1
 #SBATCH --time=00:05:00
 #SBATCH --output=compss-hello-%j.out
-# Reserve the QPM for what the whole job sends: 8 one-qubit circuits, with room
-# for as many again.
+# Reserve the QPM for what the whole job sends: 8 one-qubit circuits by
+# default, with room for up to 64 (HELLO_TASKS below).
 #SBATCH --qpu=nwqsim
 #SBATCH --workload-kind=hybrid
-#SBATCH --circ-count=16
+#SBATCH --circ-count=64
 #SBATCH --max-qubits=1
 #SBATCH --max-depth=16
 #SBATCH --max-shots=1024
@@ -31,8 +31,11 @@ set -euo pipefail
 qfw-setup --site-config "${QFW_SITE_CONFIG:-/etc/openqse/qfw/site.yaml}"
 trap 'qfw-teardown || true' EXIT
 
-# run-local.sh --trace sets COMPSS_TRACING.
+# run-local.sh --trace sets COMPSS_TRACING. HELLO_TASKS sets the number of
+# tasks, and HELLO_NO_GATEWAY=1 gives each task a defw-python of its own
+# instead of the job's QFw gateway, to compare the two.
 qfw-compss-launch ${COMPSS_TRACING:+--tracing} \
+	${HELLO_NO_GATEWAY:+--no-gateway} \
 	--launch-option=--graph=true \
 	--launch-option=--summary \
-	"${QFW_SHARED_ROOT}/compss-examples/hello/hello.py"
+	"${QFW_SHARED_ROOT}/compss-examples/hello/hello.py" "${HELLO_TASKS:-8}"
