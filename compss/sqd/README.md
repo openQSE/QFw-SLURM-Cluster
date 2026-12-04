@@ -93,7 +93,7 @@ The job reserves NWQ-Sim for up to 64 circuits of up to 20 qubits, depth 5000 an
 4096 shots, which covers all three cases. One circuit is sampled per walker per
 iteration.
 
-## Large circuits and DEFw v2
+## Large circuits
 
 The `he2` circuits are about 67 KB of OpenQASM 2. DEFw v2's v1 compatibility layer
 drops an `info["qasm"]` of 64 KiB or more instead of sending it, so the QPM refuses
@@ -102,4 +102,5 @@ circuit that long as `info["circuit"]`, which DEFw carries up to 4 MiB; see
 `LONG_QASM` in `qfw_compss/_server.py`. That workaround can go once DEFw's compat
 layer checks the right limit. Any other QFw application that sends a circuit this
 long to a QPM that reads only OpenQASM 2, NWQ-Sim's among them, hits the same
-problem.
+problem. DEFw v1 has no such limit, and QPMs read `info["circuit"]` on both versions,
+so the workaround does no harm there.

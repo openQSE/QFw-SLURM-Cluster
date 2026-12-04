@@ -35,7 +35,9 @@ from multiprocessing.connection import Connection
 # and the same text sent as info["circuit"] = {"format": "openqasm2", ...}
 # reaches the QPM whole, where util.circuit_payload reads either form. A
 # 20-qubit LUCJ circuit, as in the SQD example's He2 case, is about 67 KB.
-# Remove this once DEFw's compat run_request checks the right limit.
+# DEFw v1 has no such limit and its QPMs read info["circuit"] too, so this
+# is harmless there. Remove it once DEFw's compat run_request checks the
+# right limit.
 LONG_QASM = 64 * 1024
 
 

@@ -125,7 +125,7 @@ sbatch /workspace/qfw-container-base/my-app/my-app.sbatch
    gateway (below), opening a client takes about 0.05 seconds when the gateway
    has a connected backend free for it, and up to about a second when it has to
    connect a new one. Without the gateway each client starts a `defw-python` of
-   its own: about a second on DEFw v2, and 7.5 seconds on DEFw v1. Either way,
+   its own: about a second on DEFw v2, and about 7 seconds on DEFw v1. Either way,
    an optimisation loop can make hundreds of calls through the same client.
 2. **Import PySCF, OpenFermion and anything else that loads `h5py` inside your
    tasks, not at the top of the file.** The top of the file also runs in the
@@ -189,9 +189,15 @@ Apple silicon laptop with Docker limited to 4 CPUs and 6 GB of memory, and on a 
 arm64 image built with `Dockerfile.compss`. Tracing has only run on the slim image.
 amd64 and the other quantum devices have not been tested.
 
-The QFw gateway, and the `sqd` example, have run on the slim image built from QFw
-f1a7321, which runs on DEFw v2: `hello`, `chemistry` and the three `sqd` cases, with
-the gateway and without it. The earlier runs above were on QFw e99295b, on DEFw v1.
+The QFw gateway, and the `sqd` example, have run on the slim image on both DEFw
+versions, with the gateway and without it:
+
+- QFw f1a7321, on DEFw v2: `hello`, `chemistry` and the three `sqd` cases.
+- QFw 514624e, on DEFw v1: `hello` and `sqd` He2. `chemistry` hangs on this QFw
+  with the gateway and without it, because completion events get lost; see
+  openQSE/QFw#255.
+
+The earlier runs above were on QFw e99295b, on DEFw v1.
 
 <details>
 <summary>How it works inside</summary>
