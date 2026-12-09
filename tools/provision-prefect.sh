@@ -84,6 +84,8 @@ say() {
 if [[ ! -d "${QCSC_DIR}/.git" ]]; then
 	say "cloning ${QCSC_REPO}"
 	git clone --quiet "${QCSC_REPO}" "${QCSC_DIR}"
+else
+	git -C "${QCSC_DIR}" remote set-url origin "${QCSC_REPO}"
 fi
 git -C "${QCSC_DIR}" fetch --quiet origin
 if git -C "${QCSC_DIR}" rev-parse --verify --quiet \
@@ -102,17 +104,12 @@ base="${PREFECT_VENV}.base.txt"
 override="${PREFECT_VENV}.override.txt"
 mkdir -p "$(dirname "${PREFECT_VENV}")"
 uv pip freeze --python "${IMAGE_VENV}" 2>/dev/null |
-	grep -v ' @ file://' | grep -v '^ruamel-yaml==' >"${base}"
-# The IQM QDMI adapter's iqm-exa-common pins ruamel-yaml 0.17, while every
-# pydantic_numpy release that supports NumPy 2.5 (the SBD workflow's models)
-# needs 0.18. Nothing on the Prefect path uses iqm-exa-common, so this venv
-# overrides that one pin instead of carrying a pydantic_numpy that cannot
-# import under NumPy 2.5.
-# Recreate the working QFw environment while allowing the Prefect dependencies
-# to resolve against the image's validated package set. The Prefect path needs
-# a newer ruamel-yaml for pydantic_numpy under NumPy 2.5, and Qiskit 2.5.2 is
-# preserved from the QFw image.
-printf 'ruamel-yaml>=0.18.5,<0.19\nqiskit==2.5.2\n' >"${override}"
+	grep -v ' @ file://' | grep -vE '^(ruamel-yaml|qiskit|cachetools)==' >"${base}"
+# Override image dependency pins for compatibility with the SQD workflow:
+# - ruamel-yaml: compatibility with pydantic_numpy under NumPy 2.5.
+# - qiskit: retain the validated version 2.5.2.
+# - cachetools: avoid import errors with prefect-qiskit 0.2.1.
+printf 'ruamel-yaml>=0.18.5,<0.19\nqiskit==2.5.2\ncachetools==6.2.6\n' >"${override}"
 say "$(wc -l <"${base}" | tr -d ' ') packages pinned from ${IMAGE_VENV}"
 
 # 3. The venv itself.
