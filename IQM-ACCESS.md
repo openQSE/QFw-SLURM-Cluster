@@ -310,8 +310,11 @@ docker exec c5 sh -c 'diff /workspace/qfw-container-base/QFw/services/util/iqm_t
 No output means source and install agree. Any difference means you edited the
 source and have not reinstalled.
 
-Rebuild the image with `./do_build.sh --force`, then rebuild QFw itself with
-`./do_qfw_build.sh --clean`, to resynchronize.
+Rebuild the image with `./do_build.sh --no-cache`, recreate the containers from
+it (`./do_restart.sh --force-recreate`, then `./do_startup.sh`), then rebuild
+QFw itself with `./do_qfw_build.sh --clean`, to resynchronize. Do not use
+`./do_build.sh --force` here: it also removes the containers and every named
+volume before it builds.
 
 ## Keeping the token safe
 

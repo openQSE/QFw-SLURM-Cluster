@@ -490,11 +490,19 @@ Useful options:
 ```bash
 ./do_build.sh
 ./do_build.sh --dry-run
-./do_build.sh --force
+./do_build.sh --no-cache
 ```
 
-`--force` stops and removes the current Compose stack with
-`./do_stop.sh delete` and rebuilds with `docker build --no-cache`.
+`--no-cache` rebuilds every image layer. It leaves the running containers and
+the named volumes alone.
+
+`--force` is a full reset followed by a `--no-cache` build. It first runs
+`./do_stop.sh delete`, which stops the cluster and removes its containers and
+every named volume: the Slurm accounting database, the Slurm configuration and
+logs, the `/data` job directory, the MUNGE key, root's SSH key, and the
+telemetry data when the telemetry overlay is configured. If the build then
+fails, there is no cluster until a build succeeds and `./do_startup.sh` has
+run. Use it only when you mean to start from nothing.
 
 `qfw-install.env` keeps the QFw, qfw-slurm and MQT Core refs that
 `do_configure.sh` wrote, and they win over the defaults of this repository. A
@@ -775,11 +783,16 @@ If `qfw-install.env` is missing:
 ```
 
 If `./do_build.sh` names a ref that you did not choose, `qfw-install.env` is
-older than the checkout. Write it again, with the options you configured with:
+older than the checkout. Write it again, with every option you configured with:
 
 ```bash
-./do_configure.sh
+./do_configure.sh [the options you used before]
 ```
+
+`do_configure.sh` writes `qfw-install.env` and `.env` from scratch, so an option
+you leave out returns to its default. Without `--telemetry`, for example,
+`COMPOSE_FILE` is no longer written and the helper scripts leave the telemetry
+overlay out.
 
 If Compose still uses an old mount path:
 
@@ -811,12 +824,21 @@ docker exec slurmctld rm -rf /workspace/qfw-container-base/qfw-venv
 ./do_qfw_build.sh
 ```
 
-If Docker cache is suspect:
+If Docker cache is suspect, rebuild every layer and recreate the containers
+from the new image. The named volumes are kept:
 
 ```bash
-./do_build.sh --force
+./do_build.sh --no-cache
+./do_restart.sh --force-recreate
 ./do_startup.sh
 ```
+
+The containers are new, so start the site services again as in
+[Start all site services](docs/recipes/start-all-site-services.md).
+
+Do not use `./do_build.sh --force` for this. It removes the containers and
+every named volume before it builds, the Slurm accounting database included,
+and a build that then fails leaves no cluster to go back to.
 
 If you only need to see what a helper would run:
 
