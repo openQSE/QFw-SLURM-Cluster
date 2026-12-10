@@ -53,13 +53,18 @@ a tracked file in the QFw repository.
 ### The credential file
 
 ```bash
-python3 -c 'import json,os;json.dump({"users":{"root":{"devices":{"ornl-iqm-20q":{"api_key":os.environ["QFW_API_KEY"]}}}}},open("shared-dir/iqm-creds.json","w"),indent=2)' && chmod 600 shared-dir/iqm-creds.json
+python3 -c 'import json,os;json.dump({"users":{"root":{"enabled":True,"devices":{"ornl-iqm-20q":{"enabled":True,"api_key":os.environ["QFW_API_KEY"]}}}}},open("shared-dir/iqm-creds.json","w"),indent=2)' && chmod 600 shared-dir/iqm-creds.json
 ```
 
 This reads the token from the environment, so it never appears on a command
 line. `root` is the user the service resolves to inside the container; QFw picks
 it from `QFW_USER`, `SLURM_JOB_USER`, `SLURM_USER`, `USER`, `LOGNAME`, then
 `whoami`.
+
+Both the user record and the device record need `"enabled": true`. QFw refuses
+a record that lacks either flag and reports that the credential DB holds no
+enabled entitlement, which reads like a missing key. A file written by an older
+copy of this command has neither flag, so write it again.
 
 ### The device-access file
 
