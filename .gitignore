@@ -19,6 +19,13 @@ docker-compose.override.yml
 # under this directory (see docs/recipes/run-pasqal-emu-free-job.md).
 /shared-dir/pasqal/
 
+# Amazon Braket (see docs/recipes/run-against-aws-braket.md in QFw), when the
+# AWS files are kept on the shared mount so that jobs can read them: aws/ holds
+# an access key, and qfw-braket/ a device file that names the account's result
+# buckets. Never commit either.
+/shared-dir/aws/
+/shared-dir/qfw-braket/
+
 # Local diagnostic output
 /shared-dir/qrmi_target_dump.json
 
