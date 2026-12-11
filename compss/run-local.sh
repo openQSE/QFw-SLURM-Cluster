@@ -1,15 +1,23 @@
 #!/usr/bin/env bash
 # Run a COMPSs example as a test user, wait for it and show the result.
 set -euo pipefail
-usage='Usage: run-local.sh hello|chemistry [--trace]   (prepare first with setup-local.sh)'
+usage='Usage: run-local.sh hello|chemistry|sqd [h2|h4|he2] [--trace]   (prepare first with setup-local.sh)'
 case "${1:-}" in
     hello) batch=hello/hello.sbatch ;;
     chemistry) batch=chemistry/chemistry-nwqsim.sbatch ;;
+    sqd) batch=sqd/sqd.sbatch ;;
     --help) echo "${usage}"; exit 0 ;;
     *) echo "${usage}" >&2; exit 2 ;;
 esac
 name=$1
-case "${2:-}" in
+shift
+sqd_case=h2
+if [[ ${name} == sqd ]]; then
+    case "${1:-}" in
+        h2|h4|he2) sqd_case=$1; shift ;;
+    esac
+fi
+case "${1:-}" in
     '') tracing='' ;;
     --trace) tracing=1 ;;
     *) echo "${usage}" >&2; exit 2 ;;
@@ -20,6 +28,11 @@ source "${cluster_root}/qfw-install.env"
 app_user=${QFW_USER:-user-a}
 [[ ${app_user} != root ]] || { echo 'Use a provisioned non-root user' >&2; exit 2; }
 
+if [[ ${name} == sqd ]] && ! docker exec slurmctld test -x \
+    /workspace/qfw-container-base/streamflow-sqd/source/algorithms/sbd/native/diag; then
+    echo 'The sqd example uses streamflow/sqd'"'"'s environment and SBD; run ./streamflow/sqd/setup-local.sh first' >&2
+    exit 2
+fi
 if [[ ${name} == chemistry && ! -f ${script_dir}/chemistry/chemistry_he/puccd.py ]]; then
     echo 'The chemistry example needs chemistry_he, which ./compss/setup-local.sh fetches' >&2
     exit 2
@@ -49,7 +62,8 @@ echo "Running the ${name} example; this waits until the job ends"
 # A login shell applies the test user's QFw profile.
 status=0
 job=$(docker exec --user "${app_user}" --workdir "${login_home}" \
-    --env "HOME=${login_home}" --env "COMPSS_TRACING=${tracing}" slurmctld \
+    --env "HOME=${login_home}" --env "COMPSS_TRACING=${tracing}" \
+    --env "SQD_CASE=${sqd_case}" slurmctld \
     bash -lc 'sbatch --parsable --wait "$1"' _ "${batch}") || status=$?
 job=${job%%;*}
 [[ ${job} =~ ^[0-9]+$ ]] || { echo "Submission failed: ${job}" >&2; exit 1; }
@@ -60,10 +74,17 @@ if [[ ${status} -ne 0 ]]; then
     echo "Output:  ${output}" >&2
     exit 1
 fi
-grep -hE '^hello: |FMO-VQE energy' "${output}" | sed 's/^hello: //'
+grep -hE '^hello: |^sqd: |FMO-VQE energy' "${output}" | sed -E 's/^(hello|sqd): //'
 echo "Output:  ${output}"
 if [[ -f ${output%.out}.json ]]; then
     echo "Results: ${output%.out}.json"
+else
+    for result in "${output%.out}"-*/result.json; do
+        latest_result=${result}
+    done
+    if [[ -f ${latest_result:-} ]]; then
+        echo "Results: ${latest_result}"
+    fi
 fi
 for graph in "${host_home}/.qfw-compss/${job}"-*/.COMPSs/"${job}"/monitor/complete_graph.dot; do
     latest_graph=${graph}

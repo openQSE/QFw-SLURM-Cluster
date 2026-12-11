@@ -72,11 +72,16 @@ class QFwSession:
 	per-process identity. ``scratch_dir`` holds one directory per client, with
 	the child's output and DEFw logs; it is outside the QFw run directory
 	because ``qfw-teardown`` deletes that.
+
+	``gateway``, when the launcher started one, says where the job's QFw
+	gateway listens: ``{"address": [host, port], "key": hex, "log": path}``.
+	Clients then connect to it instead of starting a child each.
 	"""
 
-	def __init__(self, environment, scratch_dir):
+	def __init__(self, environment, scratch_dir, gateway=None):
 		self.environment = {k: v for k, v in environment.items() if _keep(k)}
 		self.scratch_dir = str(scratch_dir)
+		self.gateway = gateway
 
 	@classmethod
 	def capture(cls, scratch_dir, run_dir=None, timeout=300):
@@ -95,8 +100,11 @@ class QFwSession:
 			out = Path(tmp) / "environment.json"
 			command = [qfw_srun]
 			if run_dir:
-				command += ["--run-dir", str(run_dir)]
-			command += ["--nodes=1", "--ntasks=1", "--",
+				command.append(f"--run-dir={run_dir}")
+			# No "--" before the script: qfw-srun passes the rest of its
+			# command line to defw-python as it is, and on DEFw v2
+			# defw-python takes a "--" for the script to run.
+			command += ["--nodes=1", "--ntasks=1",
 						str(Path(__file__).with_name("_capture_env.py")),
 						str(out)]
 			subprocess.run(command, check=True, timeout=timeout)
@@ -114,7 +122,8 @@ class QFwSession:
 		fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
 		with os.fdopen(fd, "w") as stream:
 			json.dump({"environment": self.environment,
-					   "scratch_dir": self.scratch_dir}, stream)
+					   "scratch_dir": self.scratch_dir,
+					   "gateway": self.gateway}, stream)
 		tmp.rename(path)
 
 	@classmethod
@@ -130,7 +139,8 @@ class QFwSession:
 				f"{SESSION_ENV} is not set; start the application with "
 				"qfw-compss-launch")
 		data = json.loads(Path(path).read_text())
-		return cls(data["environment"], data["scratch_dir"])
+		return cls(data["environment"], data["scratch_dir"],
+				   data.get("gateway"))
 
 	def child_environment(self, log_dir):
 		"""Environment for one ``defw-python`` child.
@@ -148,9 +158,11 @@ class QFwSession:
 		return env
 
 	def __repr__(self):
+		# Never the gateway's key.
+		gateway = self.gateway and tuple(self.gateway["address"])
 		return (f"QFwSession(reservations="
 				f"{self.environment.get('QFW_RESERVATIONS')!r}, "
-				f"scratch_dir={self.scratch_dir!r})")
+				f"scratch_dir={self.scratch_dir!r}, gateway={gateway!r})")
 
 
 def _free_tcp_port():

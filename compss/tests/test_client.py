@@ -12,6 +12,7 @@ import json
 import os
 import signal
 import stat
+import subprocess
 import sys
 import tempfile
 import textwrap
@@ -31,7 +32,8 @@ COMPSS_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(COMPSS_DIR))
 
 from qfw_compss import QFwClient, QFwError, QFwSession  # noqa: E402
-from qfw_compss import launch  # noqa: E402
+from qfw_compss import _server, launch  # noqa: E402
+from qfw_compss._gateway import KEY_ENV, quit_gateway  # noqa: E402
 from qfw_compss.launch import build_command  # noqa: E402
 from qfw_compss.session import SESSION_ENV  # noqa: E402
 
@@ -53,6 +55,7 @@ STUB = textwrap.dedent('''
 			self.provider = provider
 			self.name = f"stub-{provider}"
 			self.options = SimpleNamespace(reservation_id="r-1")
+			self.qpm = SimpleNamespace(name="stub-qpm")
 			_mark("connect")
 
 		def shutdown(self):
@@ -248,6 +251,223 @@ class ClientTest(unittest.TestCase):
 						 [["nwqsim", "r-1"]])
 
 
+class GatewayTest(unittest.TestCase):
+	"""A real _gateway.py under the defw-python shim, with the stub QFw."""
+
+	setUp = ClientTest.setUp
+	marked = ClientTest.marked
+	clients_left = ClientTest.clients_left
+
+	def start_gateway(self, key="ab" * 32):
+		address_file = self.tmp / "gateway.json"
+		env = dict(self.session.environment, **{KEY_ENV: key})
+		self.log = (self.tmp / "gateway.log").open("wb")
+		self.addCleanup(self.log.close)
+		self.gateway = subprocess.Popen(
+			["defw-python", str(COMPSS_DIR / "qfw_compss" / "_gateway.py"),
+			 str(address_file)],
+			env=dict(os.environ, **env), stdout=self.log,
+			stderr=subprocess.STDOUT)
+		self.addCleanup(self.kill_gateway)
+		deadline = time.time() + 60
+		while not address_file.exists():
+			self.assertIsNone(self.gateway.poll(), self.gateway_log())
+			self.assertLess(time.time(), deadline)
+			time.sleep(0.05)
+		address = json.loads(address_file.read_text())["address"]
+		self.session.gateway = {"address": address, "key": key,
+								"log": str(self.tmp / "gateway.log")}
+		self.address_file = address_file
+
+	def gateway_log(self):
+		path = self.tmp / "gateway.log"
+		return path.read_text() if path.exists() else ""
+
+	def kill_gateway(self):
+		if self.gateway.poll() is None:
+			self.gateway.kill()
+			self.gateway.wait()
+
+	def quit(self):
+		quit_gateway(self.session.gateway["address"],
+					 bytes.fromhex(self.session.gateway["key"]))
+		self.assertEqual(self.gateway.wait(timeout=30), 0, self.gateway_log())
+
+	def test_backend_is_reused_and_shut_down_once(self):
+		self.start_gateway()
+		observable = SparsePauliOp("ZZ")
+		expected = StatevectorEstimator().run(
+			[(ansatz(), observable, [0.3])]).result()[0].data.evs
+		warm = []
+		for _ in range(3):
+			with QFwClient(self.session) as qfw:
+				self.assertEqual(qfw.info["via"], "gateway")
+				self.assertEqual(qfw.info["pid"], self.gateway.pid)
+				warm.append(qfw.info["warm"])
+				result = qfw.estimator().run(
+					[(ansatz(), observable, [0.3])]).result()
+				np.testing.assert_allclose(result[0].data.evs, expected)
+		self.assertEqual(warm, [False, True, True])
+		self.assertEqual(self.marked("connect"), [str(self.gateway.pid)])
+		self.assertEqual(self.marked("shutdown"), [])
+		self.assertEqual(self.clients_left(), [])
+		self.quit()
+		self.assertEqual(self.marked("shutdown"), [str(self.gateway.pid)])
+		self.assertFalse(self.address_file.exists())
+
+	def test_concurrent_clients_get_backends_of_their_own(self):
+		self.start_gateway()
+		first = QFwClient(self.session)
+		second = QFwClient(self.session)
+		with first, second:
+			self.assertFalse(first.info["warm"])
+			self.assertFalse(second.info["warm"])
+		self.assertEqual(len(self.marked("connect")), 2)
+		with QFwClient(self.session) as qfw:
+			self.assertTrue(qfw.info["warm"])
+		self.quit()
+		self.assertEqual(len(self.marked("shutdown")), 1)
+
+	def test_backends_are_kept_per_provider(self):
+		self.start_gateway()
+		with QFwClient(self.session, provider="nwqsim"):
+			pass
+		with QFwClient(self.session, provider="fake-iqm") as qfw:
+			self.assertFalse(qfw.info["warm"])
+		self.assertEqual(len(self.marked("connect")), 2)
+
+	def test_failures_leave_the_gateway_serving(self):
+		self.start_gateway()
+		with self.assertRaisesRegex(QFwError, "no QPM for provider broken"):
+			QFwClient(self.session, provider="broken")
+		with QFwClient(self.session) as qfw:
+			estimator = qfw.estimator()
+			with self.assertRaisesRegex(QFwError, "refused the circuit"):
+				estimator.run(
+					[(ansatz("fail"), SparsePauliOp("ZZ"), [0.1])]).result()
+			with self.assertRaisesRegex(QFwError, "ModuleNotFoundError"):
+				qfw._call("estimator", {}, [NotInTheChild()], {})
+			estimator.run([(ansatz(), SparsePauliOp("ZZ"), [0.1])]).result()
+		self.assertIsNone(self.gateway.poll())
+
+	def test_sampler(self):
+		self.start_gateway()
+		circuit = QuantumCircuit(1)
+		circuit.x(0)
+		circuit.measure_all()
+		with QFwClient(self.session, gateway=True) as qfw:
+			result = qfw.sampler(default_shots=64).run([circuit]).result()
+		self.assertEqual(result[0].data.meas.get_counts(), {"1": 64})
+
+	def test_wrong_key(self):
+		self.start_gateway()
+		self.session.gateway["key"] = "cd" * 32
+		with self.assertRaisesRegex(QFwError, "cannot reach the QFw gateway"):
+			QFwClient(self.session, gateway=True)
+		with QFwClient(self.session) as qfw:
+			self.assertEqual(qfw.info["via"], "child")
+			self.assertIn("AuthenticationError", qfw.info["gateway_error"])
+		self.assertEqual(self.marked("connect"), self.marked("shutdown"))
+
+	def test_gateway_gone_falls_back_to_a_child(self):
+		self.start_gateway()
+		self.quit()
+		with QFwClient(self.session) as qfw:
+			self.assertEqual(qfw.info["via"], "child")
+			self.assertNotEqual(qfw.info["pid"], self.gateway.pid)
+		with self.assertRaisesRegex(QFwError, "cannot reach"):
+			QFwClient(self.session, gateway=True)
+
+	def test_gateway_dies_under_a_client(self):
+		self.start_gateway()
+		with QFwClient(self.session) as qfw:
+			self.kill_gateway()
+			with self.assertRaisesRegex(QFwError, "closed the connection"):
+				qfw.estimator().run(
+					[(ansatz(), SparsePauliOp("ZZ"), [0.1])]).result()
+
+	def test_hung_call_times_out(self):
+		self.start_gateway()
+		started = time.time()
+		with QFwClient(self.session, call_timeout=2) as qfw:
+			with self.assertRaisesRegex(QFwError, "no answer from the QFw gateway"):
+				qfw.estimator().run(
+					[(ansatz("hang"), SparsePauliOp("ZZ"), [0.1])]).result()
+		self.assertLess(time.time() - started, 30)
+		# The gateway still serves other clients meanwhile.
+		with QFwClient(self.session) as other:
+			self.assertFalse(other.info["warm"])
+
+	def test_gateway_false_always_starts_a_child(self):
+		self.start_gateway()
+		with QFwClient(self.session, gateway=False) as qfw:
+			self.assertEqual(qfw.info["via"], "child")
+
+	def test_launcher_starts_and_stops_it_through_qfw_srun(self):
+		# A qfw-srun that drops its own options and runs the rest under
+		# defw-python, as the real one does inside the job step.
+		srun = self.tmp / "bin" / "qfw-srun"
+		srun.write_text('#!/bin/sh\nwhile case "$1" in --*) true;; *) false;; '
+						'esac; do shift; done\nexec defw-python "$@"\n')
+		srun.chmod(srun.stat().st_mode | stat.S_IXUSR)
+		env = dict(self.session.environment)
+		with mock.patch.dict(os.environ, env), mock.patch("builtins.print"):
+			proc, entry = launch._start_gateway(self.tmp / "gw", None, "c1")
+			self.addCleanup(lambda: proc.poll() is None and proc.kill())
+			self.session.gateway = entry
+			with QFwClient(self.session, gateway=True) as qfw:
+				self.assertEqual(qfw.info["via"], "gateway")
+			launch._stop_gateway(proc, entry)
+		self.assertEqual(proc.returncode, 0)
+		self.assertEqual(len(self.marked("shutdown")), 1)
+		self.assertIn("stopping after 1 clients and 1 backends",
+					  Path(entry["log"]).read_text())
+
+	def test_session_keeps_the_gateway_but_never_shows_the_key(self):
+		self.start_gateway()
+		path = self.tmp / "session.json"
+		self.session.save(path)
+		loaded = QFwSession.load(path)
+		self.assertEqual(loaded.gateway, self.session.gateway)
+		self.assertNotIn(self.session.gateway["key"], repr(loaded))
+
+
+class WholeCircuitsTest(unittest.TestCase):
+	"""The workaround for DEFw v2 dropping OpenQASM 2 of 64 KiB or more."""
+
+	def setUp(self):
+		self.sent = []
+		qpm = SimpleNamespace(
+			qpm_properties={"x": 1},
+			async_run=lambda info, **kw: self.sent.append((info, kw)) or "cid",
+			sync_run=lambda info, **kw: self.sent.append((info, kw)) or "done")
+		self.qpm = _server._WholeCircuits(qpm)
+
+	def test_long_qasm_goes_in_the_circuit_field(self):
+		qasm = "OPENQASM 2.0;\n" + "x q[0];\n" * 9000
+		self.assertGreaterEqual(len(qasm), _server.LONG_QASM)
+		info = {"qasm": qasm, "num_shots": 10}
+		self.assertEqual(self.qpm.async_run(info, reservation_id=7), "cid")
+		sent, kwargs = self.sent[0]
+		self.assertEqual(sent, {"num_shots": 10, "circuit": {
+			"format": "openqasm2", "data": qasm}})
+		self.assertEqual(kwargs, {"reservation_id": 7})
+		# The caller's info is left as it was.
+		self.assertEqual(info["qasm"], qasm)
+		self.qpm.sync_run(info)
+		self.assertIn("circuit", self.sent[1][0])
+
+	def test_short_qasm_and_other_formats_pass_unchanged(self):
+		short = {"qasm": "OPENQASM 2.0;", "num_shots": 1}
+		qpy = {"circuit": {"format": "qpy", "data": "AAAA"}, "qasm": "x" * 70000}
+		for info in (short, qpy, None):
+			self.qpm.async_run(info)
+			self.assertIs(self.sent[-1][0], info)
+
+	def test_other_attributes_reach_the_client(self):
+		self.assertEqual(self.qpm.qpm_properties, {"x": 1})
+
+
 class LaunchTest(unittest.TestCase):
 	def test_master_port_is_outside_the_ephemeral_range(self):
 		port = launch._free_master_port()
@@ -304,11 +524,62 @@ class LaunchMainTest(unittest.TestCase):
 				mock.patch.object(QFwSession, "capture", return_value=session), \
 				mock.patch.object(launch.socket, "gethostname", return_value="c1"), \
 				mock.patch.dict(os.environ, environment):
-			status = launch.main(["--working-dir", "w", "/x/app.py"])
+			status = launch.main(["--working-dir", "w", "--no-gateway", "/x/app.py"])
 		self.assertEqual(status, 7)
 		self.assertTrue(seen["path"].is_absolute())
 		self.assertEqual(seen["session"].environment["QFW_RESERVATIONS"], "x")
 		self.assertFalse(seen["path"].exists())
+
+	def test_gateway_is_in_the_session_and_stopped_after_compss(self):
+		tmp = Path(tempfile.mkdtemp())
+		seen = {}
+		entry = {"address": ["c1", 4321], "key": "ab" * 32, "log": "/l"}
+		proc = object()
+
+		def fake_run(command, **kwargs):
+			if command[0] == "scontrol":
+				return SimpleNamespace(stdout="c1 c2\n", returncode=0)
+			seen["session"] = QFwSession.load(kwargs["env"][SESSION_ENV])
+			self.assertNotIn(launch.KEY_ENV, kwargs["env"])
+			return SimpleNamespace(returncode=0)
+
+		session = QFwSession({"QFW_RESERVATIONS": "x"}, tmp / "qfw")
+		environment = {"SLURM_JOB_NODELIST": "c[1-2]", "SLURM_JOB_ID": "5"}
+		self.addCleanup(os.chdir, os.getcwd())
+		os.chdir(tmp)
+		with mock.patch.object(launch.subprocess, "run", fake_run), \
+				mock.patch.object(QFwSession, "capture", return_value=session), \
+				mock.patch.object(launch, "_start_gateway",
+								  return_value=(proc, entry)) as start, \
+				mock.patch.object(launch, "_stop_gateway") as stop, \
+				mock.patch.object(launch.socket, "gethostname", return_value="c1"), \
+				mock.patch.dict(os.environ, environment), \
+				mock.patch("builtins.print"):
+			self.assertEqual(launch.main(["--working-dir", "w", "/x/app.py"]), 0)
+		self.assertEqual(start.call_args.args[2], "c1")
+		self.assertEqual(seen["session"].gateway, entry)
+		stop.assert_called_once_with(proc, entry)
+
+	def test_no_gateway(self):
+		tmp = Path(tempfile.mkdtemp())
+
+		def fake_run(command, **kwargs):
+			if command[0] == "scontrol":
+				return SimpleNamespace(stdout="c1\n", returncode=0)
+			self.assertIsNone(QFwSession.load(kwargs["env"][SESSION_ENV]).gateway)
+			return SimpleNamespace(returncode=0)
+
+		session = QFwSession({}, tmp / "qfw")
+		self.addCleanup(os.chdir, os.getcwd())
+		os.chdir(tmp)
+		with mock.patch.object(launch.subprocess, "run", fake_run), \
+				mock.patch.object(QFwSession, "capture", return_value=session), \
+				mock.patch.object(launch, "_start_gateway") as start, \
+				mock.patch.object(launch.socket, "gethostname", return_value="c1"), \
+				mock.patch.dict(os.environ, {"SLURM_JOB_NODELIST": "c1"}), \
+				mock.patch("builtins.print"):
+			launch.main(["--working-dir", "w", "--no-gateway", "/x/app.py"])
+		start.assert_not_called()
 
 	def run_traced(self, tmp, merge_status=0, extrae=True):
 		home = tmp / "compss"
@@ -336,7 +607,8 @@ class LaunchMainTest(unittest.TestCase):
 				mock.patch.object(QFwSession, "capture", return_value=session), \
 				mock.patch.object(launch.socket, "gethostname", return_value="c1"), \
 				mock.patch.dict(os.environ, environment):
-			status = launch.main(["--working-dir", "w", "--tracing", "/x/app.py"])
+			status = launch.main(["--working-dir", "w", "--no-gateway",
+								  "--tracing", "/x/app.py"])
 		return status, calls
 
 	def test_trace_is_merged_and_the_status_is_the_applications(self):
