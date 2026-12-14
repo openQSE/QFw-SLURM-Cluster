@@ -11,14 +11,16 @@ from unittest.mock import patch
 import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "cwl/scripts"))
 
 from prepare import configuration, prepare
 from propose import propose, trial_population
-from sample import sample
+from sample import provider_for_service, sample
 from select_walkers import select
 from solve import determinant_basis
 from sqd_io import allocation, digest, read, write
+from sqd_sampler import compile_for_target, filter_reset_mitigation_counts, two_qubit_gate_count
 
 
 class SQDTests(unittest.TestCase):
@@ -152,3 +154,102 @@ class SQDTests(unittest.TestCase):
                 expected[[5, 6, 9, 10]] = [0.2530308589806405, 0.25697504220178935,
                                           0.25697504220178946, 0.2330190566157809]
                 np.testing.assert_allclose(probabilities, expected, atol=1e-8, rtol=0)
+
+    def test_circuit_configuration_defaults_and_validation(self):
+        write("config.json", self.config)
+        parsed = configuration("config.json")
+        self.assertEqual(parsed["circuit"], {
+            "n_lucj_layers": 1,
+            "use_reset_mitigation": False,
+            "optimization_level": 3,
+            "sabre_max_iterations": 8,
+            "sabre_swap_trials": 10,
+            "sabre_layout_trials": 1024,
+        })
+        custom = deepcopy(self.config)
+        custom["circuit"] = {"n_lucj_layers": 2, "use_reset_mitigation": True, "optimization_level": 2}
+        write("custom.json", custom)
+        parsed_custom = configuration("custom.json")
+        self.assertEqual(parsed_custom["circuit"]["n_lucj_layers"], 2)
+        self.assertTrue(parsed_custom["circuit"]["use_reset_mitigation"])
+        self.assertEqual(parsed_custom["circuit"]["optimization_level"], 2)
+        for bad in (
+            {"n_lucj_layers": 0},
+            {"n_lucj_layers": True},
+            {"use_reset_mitigation": 1},
+            {"optimization_level": 4},
+            {"sabre_layout_trials": 0},
+            {"unknown": 1},
+        ):
+            config = deepcopy(self.config)
+            config["circuit"] = bad
+            write("bad.json", config)
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "circuit"):
+                configuration("bad.json")
+
+    def test_target_aware_and_simulator_compilation_modes(self):
+        from qiskit import qpy
+        from qiskit.circuit import Parameter
+        from qiskit.circuit.library import CZGate, Measure, RGate
+        from qiskit.transpiler import Target
+
+        config = deepcopy(self.config)
+        config["circuit"] = {"n_lucj_layers": 2, "sabre_layout_trials": 16}
+        write("config.json", config)
+        prepare(argparse.Namespace(config=Path("config.json"), fcidump=ROOT / "cwl/data/h2.FCIDUMP"))
+        propose(argparse.Namespace(problem=Path("problem"), state=Path("state.json")))
+        with Path("walker-0/circuit.qpy").open("rb") as stream:
+            circuit, = qpy.load(stream)
+
+        # 4-qubit coupled IQM-like target -> target-aware compilation
+        edges = [(0, 1), (1, 0), (1, 2), (2, 1), (2, 3), (3, 2), (0, 3), (3, 0)]
+        target_4q = Target(num_qubits=4)
+        theta, phi = Parameter("theta"), Parameter("phi")
+        target_4q.add_instruction(RGate(theta, phi), {(i,): None for i in range(4)})
+        target_4q.add_instruction(CZGate(), {edge: None for edge in edges})
+        target_4q.add_instruction(Measure(), {(i,): None for i in range(4)})
+
+        compiled, mode = compile_for_target(
+            circuit, target_4q, "device: iqm test-4q", "iqm",
+            optimization_level=3, max_iterations=4, swap_trials=4, layout_trials=16,
+        )
+        self.assertEqual(mode, "target-aware")
+        self.assertEqual(compiled.num_qubits, 4)
+        self.assertTrue(set(compiled.count_ops()).issubset({"r", "cz", "measure", "barrier"}))
+        self.assertGreater(two_qubit_gate_count(compiled), 0)
+
+        # Generic simulator target -> generic-basis fallback, no qubit expansion
+        sim_compiled, sim_mode = compile_for_target(
+            circuit, Target(num_qubits=400), "generic: no metadata", "nwqsim",
+            optimization_level=3,
+        )
+        self.assertEqual(sim_mode, "generic-basis")
+        self.assertEqual(sim_compiled.num_qubits, 4)
+
+        # fake-iqm with larger target than circuit -> generic-basis fallback
+        target_20q = Target(num_qubits=20)
+        target_20q.add_instruction(RGate(theta, phi), {(i,): None for i in range(20)})
+        target_20q.add_instruction(CZGate(), {(i, i + 1): None for i in range(19)})
+        target_20q.add_instruction(Measure(), {(i,): None for i in range(20)})
+        fake_compiled, fake_mode = compile_for_target(
+            circuit, target_20q, "device: fake-iqm 20q", "fake-iqm",
+            optimization_level=3,
+        )
+        self.assertEqual(fake_mode, "generic-basis")
+        self.assertEqual(fake_compiled.num_qubits, 4)
+
+    def test_reset_mitigation_counts_filtering(self):
+        filtered = filter_reset_mitigation_counts({"0000 0101": 70, "0001 0101": 20, "0000 1010": 10})
+        self.assertEqual(filtered, {"0101": 70, "1010": 10})
+        with self.assertRaisesRegex(RuntimeError, "removed all samples"):
+            filter_reset_mitigation_counts({"0001 0101": 10})
+        with self.assertRaisesRegex(RuntimeError, "two classical registers"):
+            filter_reset_mitigation_counts({"0101": 10})
+
+    def test_provider_for_service_supports_arbitrary_qpu_ids(self):
+        self.assertEqual(provider_for_service("nwqsim"), "nwqsim")
+        self.assertEqual(provider_for_service("fake-iqm"), "fake-iqm")
+        self.assertEqual(provider_for_service("iqm-ornl-20q"), "iqm")
+        self.assertEqual(provider_for_service("iqm-emerald-54q"), "iqm")
+        self.assertEqual(provider_for_service("ibm-156-nh"), "ibm")
+        self.assertEqual(provider_for_service("custom-qpu-30q"), "custom-qpu-30q")

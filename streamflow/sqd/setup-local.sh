@@ -14,8 +14,7 @@ docker exec slurmctld bash -c 'mkdir -p "$1" && chown "$2:$2" "$1" && chmod 755 
 COPYFILE_DISABLE=1 tar --no-xattrs -C "${source_dir}" --exclude=__pycache__ -cf - . | \
     docker exec -i --user "${app_user}" slurmctld tar --no-same-owner -xf - -C "${workspace}"
 docker exec --user "${app_user}" slurmctld rm -rf "${workspace}/slurm"
-docker exec -i --user "${app_user}" slurmctld bash -c 'cat > "$1/qfw_sampler.py"' _ "${workspace}" \
-    < "${cluster_root}/prefect/qfw_sampler.py"
+docker exec --user "${app_user}" slurmctld chmod 755 "${workspace}/sqd_sampler.py"
 docker exec -i --user "${app_user}" --env "SQD_ROOT=${workspace}" slurmctld bash -s <<'INSTALL'
 set -euo pipefail
 export UV_CACHE_DIR=/tmp/uv-cache-$(id -un)

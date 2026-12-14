@@ -52,7 +52,11 @@ def solve(args):
     request = read(args.samples / "request.json")
     counts = read(args.samples / "counts.json")
     sampling = read(args.samples / "sampling.json")
-    if digest(args.samples / "counts.json") != sampling["counts_sha256"] or sum(counts["counts"].values()) != request["shots"]:
+    use_reset_mitigation = bool((request.get("circuit") or {}).get("use_reset_mitigation", False))
+    total_counts = sum(counts["counts"].values())
+    shots_ok = (0 < total_counts <= request["shots"] and counts.get("raw_shots") == request["shots"]
+                if use_reset_mitigation else total_counts == request["shots"])
+    if digest(args.samples / "counts.json") != sampling["counts_sha256"] or not shots_ok:
         raise ValueError("Sampling result does not match its provenance or shot count")
     seed = problem["config"]["seed"] + request["iteration"] * problem["config"]["walkers"] + request["walker"]
     basis = determinant_basis(counts["counts"], problem, request["carryover"], seed)

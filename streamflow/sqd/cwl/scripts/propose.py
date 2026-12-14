@@ -24,28 +24,48 @@ def trial_population(state):
 
 def propose(args):
     import ffsim
-    from qiskit import QuantumCircuit, qpy, transpile
+    from ffsim.qiskit import PRE_INIT
+    from qiskit import ClassicalRegister, QuantumCircuit, QuantumRegister, qpy
 
     problem, state = read(args.problem / "problem.json"), read(args.state)
     norb, nelec = problem["norb"], problem["nelec"]
+    circuit_cfg = {
+        "n_lucj_layers": 1,
+        "use_reset_mitigation": False,
+        "optimization_level": 3,
+        "sabre_max_iterations": 8,
+        "sabre_swap_trials": 10,
+        "sabre_layout_trials": 1024,
+        **(problem["config"].get("circuit") or {}),
+    }
+    n_layers = circuit_cfg["n_lucj_layers"]
+    use_reset_mitigation = circuit_cfg["use_reset_mitigation"]
     pairs = ([(i, i + 1) for i in range(norb - 1)], [(i, i) for i in range(0, norb, 4)])
     requests = []
     for index, parameters in enumerate(trial_population(state)):
         directory = Path(f"walker-{index}")
         directory.mkdir()
-        circuit = QuantumCircuit(2 * norb)
-        circuit.append(ffsim.qiskit.PrepareHartreeFockJW(norb, (nelec, nelec)), circuit.qubits)
-        operator = ffsim.UCJOpSpinBalanced.from_parameters(parameters, norb=norb, n_reps=1,
+        qreg = QuantumRegister(2 * norb, name="q")
+        creg_meas = ClassicalRegister(2 * norb, name="meas")
+        regs = [qreg, creg_meas]
+        if use_reset_mitigation:
+            creg_test = ClassicalRegister(2 * norb, name="test")
+            regs.append(creg_test)
+        circuit = QuantumCircuit(*regs)
+        if use_reset_mitigation:
+            circuit.measure(qreg, creg_test)
+            circuit.barrier()
+        circuit.append(ffsim.qiskit.PrepareHartreeFockJW(norb, (nelec, nelec)), qreg)
+        operator = ffsim.UCJOpSpinBalanced.from_parameters(parameters, norb=norb, n_reps=n_layers,
                     interaction_pairs=pairs, with_final_orbital_rotation=True)
-        circuit.append(ffsim.qiskit.UCJOpSpinBalancedJW(operator), circuit.qubits)
-        circuit.measure_all()
-        circuit = transpile(circuit, basis_gates=["rz", "sx", "x", "cx"],
-                            optimization_level=1, seed_transpiler=problem["config"]["seed"] + index)
+        circuit.append(ffsim.qiskit.UCJOpSpinBalancedJW(operator), qreg)
+        circuit.measure(qreg, creg_meas)
+        circuit = PRE_INIT.run(circuit)
         with (directory / "circuit.qpy").open("wb") as stream:
             qpy.dump(circuit, stream)
         write(directory / "request.json", dict(walker=index, iteration=state["iteration"] + 1,
               parameters=parameters.tolist(), carryover=state["carryover"], shots=state["config"]["shots"],
-              circuit_sha256=digest(directory / "circuit.qpy"), propose=allocation()))
+              circuit=circuit_cfg, circuit_sha256=digest(directory / "circuit.qpy"), propose=allocation()))
         requests.append(file(directory))
     emit(requests=requests)
 
