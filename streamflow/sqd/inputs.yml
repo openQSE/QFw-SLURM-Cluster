@@ -1,6 +1,6 @@
 fcidump:
   class: File
-  path: data/h2.FCIDUMP
+  path: cwl/data/h2.FCIDUMP
 config:
   class: File
   path: settings.json

@@ -6,6 +6,10 @@ source "${cluster_root}/qfw-install.env"
 app_user=${QFW_USER:-user-a}
 [[ ${app_user} != root ]] || { echo 'Use a non-root application user' >&2; exit 2; }
 workspace=/workspace/qfw-container-base/streamflow-sqd
+# StreamFlow evaluates the CWL loop condition on the controller.
+if ! docker exec --user "${app_user}" slurmctld sh -c 'command -v node || command -v nodejs' >/dev/null; then
+    docker exec --user root slurmctld dnf -y --setopt=install_weak_deps=False install nodejs
+fi
 docker exec slurmctld bash -c 'mkdir -p "$1" && chown "$2:$2" "$1" && chmod 755 "$1"' _ "${workspace}" "${app_user}"
 COPYFILE_DISABLE=1 tar --no-xattrs -C "${source_dir}" --exclude=__pycache__ -cf - . | \
     docker exec -i --user "${app_user}" slurmctld tar --no-same-owner -xf - -C "${workspace}"
@@ -31,15 +35,15 @@ if ! ffsim_ok; then
     ffsim_ok
 fi
 if [[ ! -d ${SQD_ROOT}/source/.git ]]; then
-    git clone --quiet https://github.com/qiskit-community/qcsc-prefect.git "${SQD_ROOT}/source"
+    git -c maintenance.auto=false -c gc.auto=0 clone --quiet https://github.com/qiskit-community/qcsc-prefect.git "${SQD_ROOT}/source"
 fi
-git -C "${SQD_ROOT}/source" checkout --quiet --detach 96fed8eed8aa00966342951ec1e9957d5f40fd80
+git -c maintenance.auto=false -c gc.auto=0 -C "${SQD_ROOT}/source" checkout --quiet --detach 96fed8eed8aa00966342951ec1e9957d5f40fd80
 native=${SQD_ROOT}/source/algorithms/sbd/native
 if [[ ! -x ${native}/diag ]]; then
     (cd "${native}" && bash build_sbd_slurm.sh)
 fi
 INSTALL
-for target in directory nwqsim gateway; do
+for target in directory nwqsim fake-iqm gateway; do
     docker exec slurmctld qfw-site-services start --target "${target}"
 done
 printf 'Ready: ./streamflow/sqd/run-local.sh\n'

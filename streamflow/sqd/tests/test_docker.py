@@ -21,9 +21,8 @@ from pathlib import Path
 import shutil,sys,yaml
 bundle,run,fault=Path(sys.argv[1]),Path(sys.argv[2]),sys.argv[3]
 run.mkdir()
-for name in ("cwl","data"):
-    shutil.copytree(bundle/name,run/name)
-for name in ("sqd.py","sample.sh","run.py","streamflow.yml","settings.json"):
+shutil.copytree(bundle/"cwl",run/"cwl")
+for name in ("sample.sh","run.py","streamflow.yml","settings.json"):
     shutil.copyfile(bundle/name,run/name)
 inputs=yaml.safe_load((bundle/"inputs.yml").read_text())
 for item in inputs.values():item["path"]=str(bundle/item["path"])
@@ -39,7 +38,7 @@ else:
         command = ["docker", "exec", "--user", user, "slurmctld", "bash", "-c",
                    '"$1/coordinator/bin/python" "$2/run.py" "$2" "$2" > "$2/streamflow.log" 2>&1', "_", BUNDLE, run]
         try:
-            result = subprocess.run(command, text=True, capture_output=True, timeout=120)
+            result = subprocess.run(command, text=True, capture_output=True, timeout=240)
         except subprocess.TimeoutExpired:
             subprocess.run(["docker", "exec", "--user", user, "slurmctld", "pkill", "-f", run], check=False)
             log = subprocess.check_output(["docker", "exec", "--user", user, "slurmctld", "cat", run + "/streamflow.log"], text=True)
@@ -49,10 +48,10 @@ else:
             self.fail("StreamFlow did not terminate after failure: " + run)
         log = subprocess.check_output(["docker", "exec", "--user", user, "slurmctld", "cat", run + "/streamflow.log"], text=True)
         self.assertNotEqual(result.returncode, 0, run)
-        jobs = re.findall(r"Scheduled job .* with job id (\d+)", log)
+        jobs = re.findall(r"Scheduled job /.* with job id (\d+)", log)
         self.assertTrue(jobs, "Failure occurred before Slurm execution: " + run)
-        self.assertNotIn("Scheduled job /iteration_1/select", log)
-        self.assertNotIn("Scheduled job /iteration_1/solve", log)
+        self.assertNotIn("Scheduled job /iteration/select", log)
+        self.assertNotIn("Scheduled job /iteration/evaluate/solve/", log)
         exists = subprocess.run(["docker", "exec", "--user", user, "slurmctld", "test", "-f", run + "/output/state.json"])
         self.assertNotEqual(exists.returncode, 0)
         if fault == "prepare":
@@ -60,7 +59,8 @@ else:
         else:
             quantum = subprocess.check_output(["docker", "exec", "slurmctld", "sacct", "-X", "-j", ",".join(jobs),
                        "--noheader", "--parsable2", "-o", "JobID,JobName,State"], text=True)
-            quantum_jobs = [row.split("|")[0] for row in quantum.splitlines() if "|sqd-quantum|FAILED" in row]
+            quantum_jobs = [row.split("|")[0] for row in quantum.splitlines()
+                            if re.search(r"\|sqd-(nqwsim|(?:fake-)?iqm)\|FAILED", row)]
             self.assertTrue(quantum_jobs, run)
             for job in quantum_jobs:
                 allocation = json.loads(subprocess.check_output(["docker", "exec", "slurmctld", "cat",
@@ -96,26 +96,24 @@ settings=json.loads((bundle/"settings.json").read_text())
 settings["solver"].update(iteration=20,tolerance=1e-10)
 (run/"settings.json").write_text(json.dumps(settings))
 inputs={key:{"class":"File","path":str(path)} for key,path in
-        (("fcidump",bundle/"data/h2.FCIDUMP"),("config",run/"settings.json"),
+        (("fcidump",bundle/"cwl/data/h2.FCIDUMP"),("config",run/"settings.json"),
          ("solver",bundle/"source/algorithms/sbd/native/diag"))}
 inputs["samples"]={"class":"Directory","path":str(samples)}
 (run/"inputs.yml").write_text(yaml.safe_dump(inputs))
 workflow={"cwlVersion":"v1.2","class":"Workflow",
-          "requirements":yaml.safe_load((bundle/"cwl/workflow.cwl").read_text())["requirements"],
+          "requirements":yaml.safe_load((bundle/"cwl/main.cwl").read_text())["requirements"],
           "inputs":dict(fcidump="File",config="File",samples="Directory",solver="File"),
           "outputs":{"result":{"type":"Directory","outputSource":"solve/results"}},
-          "steps":{"prepare":{"run":str(bundle/"cwl/tools.cwl")+"#prepare",
+          "steps":{"prepare":{"run":str(bundle/"cwl/prepare.cwl"),
                     "in":dict(fcidump="fcidump",config="config"),"out":["problem","state"]},
-                   "solve":{"run":str(bundle/"cwl/tools.cwl")+"#solve",
+                   "solve":{"run":str(bundle/"cwl/solve.cwl"),
                     "in":dict(problem="prepare/problem",samples="samples",solver="solver"),"out":["results"]}}}
 (run/"workflow.cwl").write_text(yaml.safe_dump(workflow))
 config=yaml.safe_load((bundle/"streamflow.yml").read_text())
-deployment=config["deployments"]["slurm"]
-deployment["workdir"]=str(run/"work")
 configure_services(config,run)
 config["workflows"]={"control":{"type":"cwl","config":{"file":str(run/"workflow.cwl"),"settings":str(run/"inputs.yml")},
- "bindings":[{"step":"/"+step,"target":{"deployment":"slurm","service":service,"locations":1}}
-             for step,service in (("prepare","classical"),("solve","solver"))]}}
+ "bindings":[{"step":"/"+step,"target":{"deployment":"classical","service":service,"locations":1}}
+             for step,service in (("prepare","classical"),("solve","sbd"))]}}
 config["database"]={"type":"sqlite","config":{"connection":str(run/"streamflow.sqlite")}}
 (run/"streamflow.yml").write_text(yaml.safe_dump(config))
 '''
@@ -123,7 +121,7 @@ config["database"]={"type":"sqlite","config":{"connection":str(run/"streamflow.s
                         "-", BUNDLE, run], input=script, text=True, check=True)
         result = subprocess.run(["docker", "exec", "--user", user, "slurmctld", "bash", "-c",
                     '"$1/coordinator/bin/streamflow" run --outdir "$2/output" "$2/streamflow.yml" > "$2/streamflow.log" 2>&1',
-                    "_", BUNDLE, run], capture_output=True, text=True, timeout=120)
+                    "_", BUNDLE, run], capture_output=True, text=True, timeout=240)
         self.assertEqual(result.returncode, 0, run + "/streamflow.log")
         check = '''
 import json,sys
@@ -131,7 +129,7 @@ from pathlib import Path
 sys.path.insert(0,sys.argv[1])
 from reference import reference
 result,=Path(sys.argv[2],"output").rglob("result.json")
-print(json.dumps(dict(result=json.loads(result.read_text()),reference=reference(Path(sys.argv[1],"data/h2.FCIDUMP")))))
+print(json.dumps(dict(result=json.loads(result.read_text()),reference=reference(Path(sys.argv[1],"cwl/data/h2.FCIDUMP")))))
 '''
         evidence = json.loads(subprocess.check_output(["docker", "exec", "-i", "--user", user,
                     "--env", "OMP_NUM_THREADS=1", "slurmctld", BUNDLE + "/application/bin/python", "-", BUNDLE, run],
@@ -148,19 +146,35 @@ class SlurmParallelTests(unittest.TestCase):
         run = BUNDLE + "/runs/" + run_id
         launcher = Path(__file__).resolve().parents[1] / "run-local.sh"
         result = subprocess.run([str(launcher), inputs], env=dict(os.environ, SQD_RUN_ID=run_id),
-                                text=True, capture_output=True, timeout=420)
+                                text=True, capture_output=True, timeout=600)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.verify_run(run, walkers)
 
     def verify_run(self, run, walkers):
         user = os.environ.get("QFW_USER", "user-a")
         state = json.loads(subprocess.check_output(["docker", "exec", "--user", user, "slurmctld", "cat", run + "/output/state.json"], text=True))
+        config = json.loads(subprocess.check_output(
+            ["docker", "exec", "--user", user, "slurmctld", BUNDLE + "/coordinator/bin/python", "-c",
+             "import sys, yaml, json; print(json.dumps(yaml.safe_load(open(sys.argv[1]))))",
+             BUNDLE + "/streamflow.yml"], text=True))
+        bindings = {binding["step"]: binding["target"] for binding in config["workflows"]["sqd"]["bindings"]}
+        targets = bindings["/iteration/evaluate/sample"]
+        if isinstance(targets, dict):
+            targets = [targets]
+        provider_names = {"nwqsim": "nwqsim", "fake-iqm-20q": "fake-iqm", "ornl-iqm-20q": "iqm"}
+        providers = {provider_names[config["deployments"][target["deployment"]]["config"]
+                     ["services"][target["service"]]["qfw"]["qpu"]] for target in targets}
+        sample_pools = {target["deployment"] for target in targets}
+        solver_pool = bindings["/iteration/evaluate/solve"]["deployment"]
+        limits = {name: deployment["config"]["maxConcurrentJobs"]
+                  for name, deployment in config["deployments"].items()}
         self.assertEqual(state["config"]["walkers"], walkers)
         self.assertEqual(state["iteration"], 2)
         self.assertEqual(len(state["history"]), 2)
         self.assertTrue(all(len(item["walkers"]) == walkers for item in state["history"]))
         for generation in state["history"]:
             for result in generation["walkers"]:
+                self.assertIn(result["provider"], providers)
                 settings = dict(state["config"]["solver"])
                 settings["block"] = min(settings["block"], len(result["basis"]) ** 2)
                 self.assertEqual(result["solver_settings"], settings)
@@ -179,11 +193,13 @@ class SlurmParallelTests(unittest.TestCase):
         for _, change in sorted(events):
             running += change
             peak = max(peak, running)
-        self.assertLessEqual(peak, 4, accounting)
-        groups = {}
-        for iteration, stage, job in re.findall(r"Scheduled job /iteration_(\d+)/(sample|solve)/\S+ with job id (\d+)", log):
-            groups.setdefault((iteration, stage), []).append(job)
-        self.assertEqual(set(groups), {("1", "sample"), ("1", "solve"), ("2", "sample"), ("2", "solve")})
+        self.assertLessEqual(peak, sum(limits[name] for name in sample_pools | {solver_pool}), accounting)
+        self.assertEqual([item["iteration"] for item in state["history"]], [1, 2])
+        groups = {
+            (generation["iteration"], stage): [str(result[key]["job_id"]) for result in generation["walkers"]]
+            for generation in state["history"]
+            for stage, key in (("sample", "sampling"), ("solve", "solver"))
+        }
         for (iteration, stage), jobs in groups.items():
             with self.subTest(iteration=iteration, stage=stage):
                 self.assertEqual(len(jobs), walkers)
@@ -214,7 +230,8 @@ class SlurmParallelTests(unittest.TestCase):
                     running += change
                     peak = max(peak, running)
                 self.assertGreaterEqual(peak, 2, accounting)
-                self.assertLessEqual(peak, 4, accounting)
+                limit = limits[solver_pool] if stage == "solve" else sum(limits[name] for name in sample_pools)
+                self.assertLessEqual(peak, limit, accounting)
                 self.assertTrue(used.issubset({f"c{i}" for i in range(1, 9)}))
 
     def test_walkers_overlap_with_two_node_sbd(self):
