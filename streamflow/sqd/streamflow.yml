@@ -3,22 +3,26 @@ workflows:
   sqd:
     type: cwl
     config:
-      file: cwl/workflow.cwl
+      file: cwl/main.cwl
       settings: inputs.yml
     bindings:
       - step: /prepare
-        target: {deployment: slurm, service: classical, locations: 1}
+        target: {deployment: classical, service: classical, locations: 1}
       - step: /iteration
-        target: {deployment: slurm, service: classical, locations: 1}
-      - step: /iteration/sample
-        target: {deployment: slurm, service: quantum, locations: 1}
-      - step: /iteration/solve
-        target: {deployment: slurm, service: solver, locations: 1}
+        target: {deployment: classical, service: classical, locations: 1}
+      - step: /iteration/evaluate/sample
+        target:
+          - {deployment: simulated, service: nqwsim, locations: 1}
+          - {deployment: simulated, service: iqm, locations: 1}
+          # - {deployment: quantum, service: iqm, locations: 1}
+      - step: /iteration/evaluate/solve
+        target: {deployment: classical, service: sbd, locations: 1}
 deployments:
-  slurm:
+  classical:
     type: slurm
-    workdir: work
+    workdir: work/classical
     config:
+      pollingInterval: 1
       maxConcurrentJobs: 4
       services:
         classical:
@@ -26,10 +30,25 @@ deployments:
           partition: normal
           jobName: sqd-classical
           time: '00:05:00'
-        quantum:
+        sbd:
           account: qfw-test
           partition: normal
-          jobName: sqd-quantum
+          jobName: sqd-sbd
+          time: '00:05:00'
+          nodes: '2'
+          ntasks: 2
+          ntasksPerNode: 1
+  simulated:
+    type: slurm
+    workdir: work/simulated
+    config:
+      pollingInterval: 1
+      maxConcurrentJobs: 4
+      services:
+        nqwsim:
+          account: qfw-test
+          partition: normal
+          jobName: sqd-nqwsim
           time: '00:05:00'
           qfw:
             qpu: nwqsim
@@ -38,11 +57,34 @@ deployments:
             max-qubits: 8
             max-depth: 512
             max-shots: 4096
-        solver:
+        iqm:
           account: qfw-test
           partition: normal
-          jobName: sqd-sbd
+          jobName: sqd-fake-iqm
           time: '00:05:00'
-          nodes: '2'
-          ntasks: 2
-          ntasksPerNode: 1
+          qfw:
+            qpu: fake-iqm-20q
+            workload-kind: quantum
+            circ-count: 1
+            max-qubits: 8
+            max-depth: 512
+            max-shots: 4096
+  quantum:
+    type: slurm
+    workdir: work/quantum
+    config:
+      pollingInterval: 1
+      maxConcurrentJobs: 4
+      services:
+        iqm:
+          account: qfw-test
+          partition: normal
+          jobName: sqd-iqm
+          time: '00:05:00'
+          qfw:
+            qpu: ornl-iqm-20q
+            workload-kind: quantum
+            circ-count: 1
+            max-qubits: 8
+            max-depth: 512
+            max-shots: 4096
