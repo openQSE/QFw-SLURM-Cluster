@@ -1,6 +1,6 @@
 """Write this process's environment to a JSON file.
 
-``QFwSession.capture`` runs it as ``qfw-srun ... -- _capture_env.py OUT``, so
+``QFwSession.capture`` runs it as ``qfw-srun ... _capture_env.py OUT``, so
 the environment it writes is the one QFw gives an application.
 """
 

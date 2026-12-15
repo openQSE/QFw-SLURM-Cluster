@@ -658,8 +658,9 @@ RUN set -ex \
 # COMPSs (optional, QFW_WITH_COMPSS=1)
 #
 # COMPSs runs the application's task graph across the allocated nodes. Its
-# quantum tasks reach QFw through qfw_compss, which runs QFw's primitives in a
-# defw-python child per task. See compss/README.md.
+# quantum tasks reach QFw through qfw_compss, which runs QFw's primitives in
+# the job's QFw gateway, or in a defw-python child per task without one. See
+# compss/README.md.
 # ----------------------------------------------------------------------
 ARG QFW_WITH_COMPSS=0
 ARG QFW_WITH_COMPSS_TRACING=0

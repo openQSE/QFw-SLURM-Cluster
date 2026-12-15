@@ -20,16 +20,24 @@ hundreds of estimator calls, so open one client per task, not per call.
 
 Requests and results travel as pickles over a pair of pipes the child
 inherits. Both ends run the same Qiskit from the same venv.
+
+When ``qfw-compss-launch`` started the job's gateway (``_gateway``), a client
+skips the child: it connects to the gateway over TCP, authenticated with the
+key in the session, and has the same conversation there. The gateway lends it
+a backend that is already connected to the QPM, so opening a client costs a
+round trip instead of a DEFw start-up and a QPM lookup. If the gateway can
+not be reached the client starts its own child, as before.
 """
 
 import os
 import shutil
 import signal
+import socket
 import subprocess
 import threading
 import time
 import uuid
-from multiprocessing.connection import Connection
+from multiprocessing.connection import AuthenticationError, Client, Connection
 from pathlib import Path
 
 from qiskit.primitives import BaseEstimatorV2, BaseSamplerV2, PrimitiveJob
@@ -41,7 +49,7 @@ FDS_ENV = "QFW_COMPSS_FDS"
 
 
 class QFwError(RuntimeError):
-	"""The defw-python child failed, or a primitive call raised in it."""
+	"""The QFw side failed, or a primitive call raised in it."""
 
 
 class QFwClient:
@@ -69,10 +77,18 @@ class QFwClient:
 	an exception in the ``with`` block. A failed primitive call raises
 	:class:`QFwError` and leaves the client usable; a child that died or
 	stopped answering does not.
+
+	``gateway`` picks how to reach QFw. ``None``, the default, uses the
+	job's gateway when the session names one and falls back to a child of
+	its own when the gateway can not be reached. ``True`` requires the
+	gateway and ``False`` always starts a child. ``info["via"]`` says which
+	was used, and ``info["warm"]`` whether the gateway's backend was already
+	connected.
 	"""
 
 	def __init__(self, session=None, provider="nwqsim", service_id=None,
-				 startup_timeout=300, call_timeout=None, keep_files=False):
+				 startup_timeout=300, call_timeout=None, keep_files=False,
+				 gateway=None):
 		self.session = session if session is not None else QFwSession.load()
 		self.provider = provider
 		self.service_id = service_id
@@ -89,16 +105,62 @@ class QFwClient:
 		self._broken = False
 		self._keep = False
 		self._closed = False
+		self._gateway = None
 		self.directory = (Path(self.session.scratch_dir) / "clients" /
 						  uuid.uuid4().hex)
 		try:
-			self._start(startup_timeout)
+			self._start(startup_timeout, gateway)
 		except BaseException:
 			self._keep = True
 			self.close()
 			raise
 
-	def _start(self, startup_timeout):
+	def _start(self, startup_timeout, gateway):
+		started = time.time()
+		via = "child"
+		if gateway is not False and self.session.gateway:
+			try:
+				self._connect_gateway(startup_timeout)
+				via = "gateway"
+			except (OSError, EOFError, AuthenticationError) as error:
+				if gateway:
+					raise QFwError(
+						f"cannot reach the QFw gateway at "
+						f"{self._gateway_address()}: {error}") from error
+				self.info["gateway_error"] = f"{type(error).__name__}: {error}"
+		elif gateway:
+			raise QFwError(
+				"gateway=True, but the session names no QFw gateway; was "
+				"the job started by qfw-compss-launch with its gateway?")
+		if via == "child":
+			self._start_child()
+
+		self._request({
+			"op": "connect",
+			"provider": self.provider,
+			"service_id": self.service_id,
+		})
+		ready = self._reply(timeout=startup_timeout)
+		self.info.update(ready, via=via,
+						 wall_connect_sec=round(time.time() - started, 3))
+
+	def _gateway_address(self):
+		host, port = self.session.gateway["address"]
+		return f"{host}:{port}"
+
+	def _connect_gateway(self, timeout):
+		gateway = self.session.gateway
+		address = tuple(gateway["address"])
+		# Client() has no timeout of its own; a gateway that is gone refuses
+		# the connection at once, and one that hangs is caught by the
+		# connect request's timeout.
+		probe = socket.create_connection(address, timeout=min(timeout, 30))
+		probe.close()
+		conn = Client(address, authkey=bytes.fromhex(gateway["key"]))
+		self._gateway = gateway
+		self._send = self._recv = conn
+
+	def _start_child(self):
 		log_dir = self.directory / "defw-logs"
 		log_dir.mkdir(parents=True)
 		env = self.session.child_environment(log_dir)
@@ -115,7 +177,6 @@ class QFwClient:
 		self._send = Connection(req_write, readable=False)
 		self._recv = Connection(rep_read, writable=False)
 		env[FDS_ENV] = f"{req_read},{rep_write}"
-		started = time.time()
 		try:
 			with (self.directory / "output.log").open("wb") as log:
 				self._proc = subprocess.Popen(
@@ -130,41 +191,41 @@ class QFwClient:
 			os.close(req_read)
 			os.close(rep_write)
 
-		self._request({
-			"op": "connect",
-			"provider": self.provider,
-			"service_id": self.service_id,
-		})
-		ready = self._reply(timeout=startup_timeout)
-		self.info = dict(ready,
-						 wall_connect_sec=round(time.time() - started, 3))
+	def _peer(self):
+		return "the QFw gateway" if self._gateway else "defw-python"
+
+	def _peer_gone(self):
+		self._broken = True
+		if self._gateway:
+			self._raise("the QFw gateway closed the connection")
+		self._raise(f"defw-python exited with status {self._proc.wait()}")
 
 	def _request(self, request):
 		try:
 			self._send.send(request)
 		except OSError:
-			self._broken = True
-			self._raise(
-				f"defw-python exited with status {self._proc.wait()}")
+			self._peer_gone()
 
 	def _reply(self, timeout=None):
-		"""The child's answer to the last request, or ``QFwError``."""
-		if timeout is not None and not self._recv.poll(timeout):
-			self._broken = True
-			self._raise(f"no answer from defw-python within {timeout}s")
+		"""The QFw side's answer to the last request, or ``QFwError``."""
 		try:
+			if timeout is not None and not self._recv.poll(timeout):
+				self._broken = True
+				self._raise(f"no answer from {self._peer()} within {timeout}s")
 			status, payload = self._recv.recv()
 		except (EOFError, OSError):
-			self._broken = True
-			self._raise(
-				f"defw-python exited with status {self._proc.wait()}")
+			self._peer_gone()
 		if status == "error":
-			self._raise(f"QFw call failed in defw-python:\n{payload}")
+			self._raise(f"QFw call failed in {self._peer()}:\n{payload}")
 		return payload
 
 	def _raise(self, message):
 		self._keep = True
-		raise QFwError(f"{message}\nsee {self.directory}/output.log")
+		if self._gateway:
+			where = f"the gateway's log, {self._gateway.get('log')}"
+		else:
+			where = f"{self.directory}/output.log"
+		raise QFwError(f"{message}\nsee {where}")
 
 	def _call(self, primitive, options, pubs, kwargs):
 		with self._lock:
@@ -200,6 +261,8 @@ class QFwClient:
 
 		``QFwBackend.shutdown`` ends the whole DEFw process, so the child
 		answers first and its exit status says whether the shutdown worked.
+		Through the gateway, the backend goes back to the gateway's pool,
+		still connected, for the next client.
 		"""
 		with self._lock:
 			if self._closed:
@@ -207,7 +270,7 @@ class QFwClient:
 			self._closed = True
 			proc = self._proc
 			try:
-				if proc is not None and not self._broken:
+				if (proc is not None or self._gateway) and not self._broken:
 					self._request({"op": "close"})
 					self._reply(timeout=timeout)
 			except (QFwError, OSError):
@@ -243,7 +306,8 @@ class QFwClient:
 	def __repr__(self):
 		return (f"QFwClient(provider={self.provider!r}, "
 				f"service_id={self.service_id!r}, "
-				f"host={self.info.get('host')!r})")
+				f"host={self.info.get('host')!r}, "
+				f"via={self.info.get('via')!r})")
 
 
 def _kill_group(proc):

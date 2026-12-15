@@ -1,0 +1,13 @@
+{
+  "walkers": 4,
+  "iterations": 2,
+  "shots": 4096,
+  "dimension": 2025,
+  "seed": 24,
+  "solver": {
+    "block": 10,
+    "iteration": 2,
+    "tolerance": 1e-6,
+    "carryover_ratio": 0.2
+  }
+}

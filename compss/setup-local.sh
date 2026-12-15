@@ -39,6 +39,6 @@ examples=${QFW_CONTAINER_BASE}/compss-examples
 rm -rf "${examples}"
 mkdir -p "${examples}"
 # chemistry_he's .git is a pointer that means nothing on the nodes.
-tar -C "${script_dir}" --exclude=.git --exclude=__pycache__ -cf - hello chemistry |
+tar -C "${script_dir}" --exclude=.git --exclude=__pycache__ -cf - hello chemistry sqd |
     tar -C "${examples}" -xf -
 echo 'Ready: ./compss/run-local.sh hello'
