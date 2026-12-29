@@ -6,7 +6,7 @@ repo_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 temporary="$(mktemp -d)"
 trap 'rm -rf "${temporary}"' EXIT
 cp "${repo_dir}/do_configure.sh" "${repo_dir}/do_build.sh" "${temporary}/"
-release_ref=020cb98c2acb4d62a15193f09e1ec6774460c867
+release_ref=95c0816a2a7c016f144bbbe5dc893be3de513a67
 custom_ref=1111111111111111111111111111111111111111
 export DOCKER_LOG="${temporary}/docker.log"
 unset MQT_CORE_REF

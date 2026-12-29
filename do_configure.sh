@@ -9,12 +9,12 @@ DEFAULT_IMAGE_TAG="rocky10.1"
 DEFAULT_SLURM_TAG="slurm-25-05-0-1"
 DEFAULT_QFW_BUILD_JOBS="4"
 DEFAULT_QFW_REPOSITORY="https://github.com/openQSE/QFw.git"
-DEFAULT_QFW_REF="8fd13ef19ad34c44e8441fe7a2f538b4bc188dbe"
+DEFAULT_QFW_REF="ae6f2b74948025c952051f3d068a86281666f633"
 DEFAULT_QFW_SLURM_REPOSITORY="https://github.com/openQSE/qfw-slurm.git"
 DEFAULT_QFW_SLURM_REF="main"
 DEFAULT_MQT_CORE_REPOSITORY="https://github.com/munich-quantum-toolkit/core.git"
-# MQT Core v4.2.1, pinned to its immutable release commit.
-DEFAULT_MQT_CORE_REF="020cb98c2acb4d62a15193f09e1ec6774460c867"
+# MQT Core v4.3.0, pinned to its immutable release commit.
+DEFAULT_MQT_CORE_REF="95c0816a2a7c016f144bbbe5dc893be3de513a67"
 ENV_FILE="${SCRIPT_DIR}/qfw-install.env"
 COMPOSE_ENV_FILE="${SCRIPT_DIR}/.env"
 TELEMETRY=false

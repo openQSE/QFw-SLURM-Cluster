@@ -6,9 +6,9 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ENV_FILE="${SCRIPT_DIR}/qfw-install.env"
 # The refs this checkout builds when qfw-install.env names none. They are the
 # DEFAULT_* refs of do_configure.sh and move with them.
-DEFAULT_QFW_REF="8fd13ef19ad34c44e8441fe7a2f538b4bc188dbe"
+DEFAULT_QFW_REF="ae6f2b74948025c952051f3d068a86281666f633"
 DEFAULT_QFW_SLURM_REF="main"
-DEFAULT_MQT_CORE_REF="020cb98c2acb4d62a15193f09e1ec6774460c867"
+DEFAULT_MQT_CORE_REF="95c0816a2a7c016f144bbbe5dc893be3de513a67"
 
 usage() {
     cat <<EOF
