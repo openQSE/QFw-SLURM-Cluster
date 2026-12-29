@@ -54,7 +54,7 @@ assert compiled.program_format == ProgramFormat.QIR_BASE_STRING
 print("[mqt-cc-smoke-test] Qiskit -> mqt-cc -> QIR Base: OK")
 
 simulator = open_device("mqt.ddsim.default")
-job = simulator.submit_job(compiled.payload, compiled.program_format, 256, custom1=7)
+job = simulator.submit_job(compiled.payload, compiled.program_format, 256, seed=7)
 job.wait()
 counts = decode_counts(job.get_counts(), 3, 256, compiled.result_layout)
 assert sum(counts.values()) == 256, counts
