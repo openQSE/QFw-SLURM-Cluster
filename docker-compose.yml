@@ -27,7 +27,7 @@ services:
         SLURM_TAG: ${SLURM_TAG}
         QFW_BUILD_JOBS: ${QFW_BUILD_JOBS:-4}
         QFW_REPOSITORY: ${QFW_REPOSITORY:-https://github.com/openQSE/QFw.git}
-        QFW_REF: ${QFW_REF:-ae6f2b74948025c952051f3d068a86281666f633}
+        QFW_REF: ${QFW_REF:-44da8fd48eb8c6615b5049734ddef3cfeed9914b}
         QFW_SLURM_REPOSITORY: ${QFW_SLURM_REPOSITORY:-https://github.com/openQSE/qfw-slurm.git}
         QFW_SLURM_REF: ${QFW_SLURM_REF:-main}
     command: ["slurmdbd"]
