@@ -2,44 +2,44 @@ cwlVersion: v1.2
 class: Workflow
 requirements:
   ScatterFeatureRequirement: {}
+  SubworkflowFeatureRequirement: {}
 inputs:
   problem: Directory
   state: File
   sampler: File
   solver: File
+  iterations: int
+  completed_iterations: int
 outputs:
   next_state:
     type: File
     outputSource: select/next_state
+  iteration_number:
+    type: int
+    outputSource: select/iteration_number
 steps:
   propose:
-    run: tools.cwl#propose
+    run: propose.cwl
     in:
       problem: problem
       state: state
     out:
     - requests
-  sample:
-    run: tools.cwl#sample
+  evaluate:
+    run: walker.cwl
     scatter: request
     in:
       request: propose/requests
-      sampler: sampler
-    out:
-    - samples
-  solve:
-    run: tools.cwl#solve
-    scatter: samples
-    in:
       problem: problem
-      samples: sample/samples
+      sampler: sampler
       solver: solver
     out:
     - results
   select:
-    run: tools.cwl#select
+    run: select.cwl
     in:
       state: state
-      results: solve/results
+      results: evaluate/results
     out:
     - next_state
+    - iteration_number

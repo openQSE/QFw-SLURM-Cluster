@@ -15,13 +15,13 @@ class ReferenceTests(unittest.TestCase):
     def test_examples_match_recorded_fci_references(self):
         for name in ("h2", "h4"):
             with self.subTest(case=name):
-                recorded = json.loads((ROOT / f"data/{name}.reference.json").read_text())
-                result = module.reference(ROOT / f"data/{name}.FCIDUMP")
+                recorded = json.loads((ROOT / f"cwl/data/{name}.reference.json").read_text())
+                result = module.reference(ROOT / f"cwl/data/{name}.FCIDUMP")
                 self.assertEqual(result["fcidump_sha256"], recorded["fcidump_sha256"])
                 self.assertAlmostEqual(result["fci_total_energy_hartree"], recorded["fci_total_energy_hartree"], places=10)
 
     def test_comparison_reports_inaccurate_energy_and_rejects_another_input(self):
-        path = ROOT / "data/h2.FCIDUMP"
+        path = ROOT / "cwl/data/h2.FCIDUMP"
         reference = module.reference(path)
         with tempfile.TemporaryDirectory() as directory:
             state = Path(directory) / "state.json"
